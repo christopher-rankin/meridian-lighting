@@ -1,0 +1,77 @@
+{
+  "system": "example-host",
+  "sdk": {
+    "host": "127.0.0.1",
+    "port": 6742
+  },
+  "fps": 30,
+  "hardware": {
+    "wraith": [
+      {
+        "name": "AMD Wraith Prism"
+      }
+    ],
+    "outer_memory": [
+      {
+        "name": "ENE DRAM",
+        "address": "0x71"
+      },
+      {
+        "name": "ENE DRAM",
+        "address": "0x72"
+      }
+    ],
+    "inner_memory": [
+      {
+        "name": "ENE DRAM",
+        "address": "0x73"
+      },
+      {
+        "name": "ENE DRAM",
+        "address": "0x70"
+      }
+    ],
+    "ambient": [
+      {
+        "name": "ASUS ROG AURA Terminal",
+        "serial": "YOUR_TERMINAL_SERIAL"
+      }
+    ],
+    "motherboard": [
+      {
+        "name": "ASUS TUF GAMING X570-PLUS (WI-FI)",
+        "serial": "YOUR_MOTHERBOARD_SERIAL"
+      }
+    ]
+  },
+  "pixel_layouts": {
+    "ambient": [
+      30,
+      30,
+      30,
+      30,
+      30
+    ]
+  },
+  "schedule": {
+    "day_start": "08:00",
+    "night_start": "22:00",
+    "boot": {
+      "day": {
+        "sequence": "blue-horizon"
+      },
+      "night-watch": {
+        "profile": "night-watch"
+      }
+    },
+    "transitions": {
+      "day": {
+        "profile": "day",
+        "fade": 2.5
+      },
+      "night-watch": {
+        "sequence": "dark-horizon"
+      }
+    }
+  }
+}

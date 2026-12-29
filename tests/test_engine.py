@@ -1,0 +1,229 @@
+"""Offline unit and mocked-SDK acceptance tests; no RGB hardware is accessed."""
+import copy
+import io
+import json
+import socket
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from src import engine
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        engine.configure(ROOT / "config/engine.example.json")
+
+    def test_baseline_config(self):
+        with redirect_stdout(io.StringIO()):
+            engine.validate()
+        for name in ("blue-horizon", "dark-horizon"):
+            self.assertEqual(engine.load_sequence(name)["duration"], 16.0)
+
+    def test_invalid_engine_config(self):
+        for mutate in (
+            lambda c: c.update(fps=0),
+            lambda c: c.update(fps=float("nan")),
+            lambda c: c["sdk"].update(port=65536),
+            lambda c: c["hardware"].update(wraith=[]),
+            lambda c: c["pixel_layouts"].update(ambient=[30, 0]),
+            lambda c: c["schedule"].update(day_start="25:00"),
+            lambda c: c["schedule"].update(day_start="23:00"),
+            lambda c: c["schedule"]["boot"].update(day={"sequence": "blue-horizon", "profile": "day"}),
+        ):
+            config = copy.deepcopy(engine.CONFIG)
+            mutate(config)
+            with self.subTest(config=config):
+                with self.assertRaises(ValueError):
+                    engine.validate_engine_config(config)
+
+    def test_json5_and_duplicate_keys(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "config.json"
+            path.write_text('{ // comment\n "value": [1, 2,], /* block */ }')
+            self.assertEqual(engine.read_json(path), {"value": [1, 2]})
+            path.write_text('{"value": 1, "value": 2}')
+            with self.assertRaises(ValueError):
+                engine.read_json(path)
+
+    def test_invalid_sequence_parameters(self):
+        original = engine.load_sequence("blue-horizon")
+        for mutate in (
+            lambda s: s.update(duration=float("inf")),
+            lambda s: s["tracks"]["wraith"].insert(1, [0, [0, 0, 0]]),
+            lambda s: s["tracks"]["wraith"][-1].__setitem__(1, [1, 2, 3]),
+            lambda s: s["effects"][0].update(max_per_zone=1.5),
+            lambda s: s["effects"][0].update(interval_max=float("inf")),
+            lambda s: s["effects"][0].update(duration=30),
+        ):
+            sequence = copy.deepcopy(original)
+            mutate(sequence)
+            reader = engine.read_json
+            def read(path):
+                return sequence if path.parent.name == "sequences" else reader(path)
+            with self.subTest(sequence=sequence), patch.object(engine, "read_json", side_effect=read):
+                with self.assertRaises(ValueError):
+                    engine.load_sequence("blue-horizon")
+
+    def test_cosine_keyframes(self):
+        frames = [[0, [0, 0, 0]], [0.5, [0, 0, 0]], [2.5, [100, 200, 254]]]
+        for elapsed, expected in [
+            (-1, (0, 0, 0)), (0.25, (0, 0, 0)), (1.5, (50, 100, 127)),
+            (2.5, (100, 200, 254)), (10, (100, 200, 254)),
+        ]:
+            self.assertEqual(engine.keyframe_color(frames, elapsed), expected)
+
+    def test_schedule_boundaries(self):
+        for hour, minute, expected in [(0, 0, "night-watch"), (7, 59, "night-watch"),
+                                       (8, 0, "day"), (21, 59, "day"), (22, 0, "night-watch")]:
+            with self.subTest(hour=hour, minute=minute), patch.object(engine, "datetime") as clock:
+                clock.now.return_value = datetime(2026, 1, 1, hour, minute)
+                self.assertEqual(engine.scheduled_profile(), expected)
+
+    def test_sparkle_bounds_and_background(self):
+        for name in ("blue-horizon", "dark-horizon"):
+            cfg = engine.load_sequence(name)["effects"][0]
+            effect = engine.SparkleEffect(cfg, [30] * 5)
+            effect.rng.seed(42)
+            background = (0, 0, 3) if name == "blue-horizon" else (64, 0, 0)
+            altered = False
+            for frame in range(301):
+                elapsed = cfg["start"] + frame / 30
+                pixels = effect.render(elapsed, background)
+                self.assertEqual(len(pixels), 150)
+                self.assertTrue(all(0 <= value <= 255 for p in pixels for value in p))
+                for zone in effect.zones:
+                    self.assertLessEqual(len(zone["sparkles"]), cfg["max_per_zone"])
+                altered |= any(p != background for p in pixels)
+            self.assertTrue(altered)
+            self.assertEqual(effect.render(cfg["start"] + cfg["duration"], background), [background] * 150)
+
+    def test_mocked_hardware_playback(self):
+        class Device:
+            def __init__(self, idx, selector, zone_lengths):
+                self.device_id = idx
+                self.name = selector["name"]
+                self.metadata = SimpleNamespace(serial=selector.get("serial", ""),
+                                                location="address " + selector.get("address", ""))
+                self.zones = [SimpleNamespace(leds=[None] * n) for n in zone_lengths]
+                self.leds = [None] * sum(zone_lengths)
+                self.color = None
+                self.mode = None
+                self.pixel_updates = 0
+            def set_mode(self, mode):
+                self.mode = mode
+            def set_color(self, color, fast=False):
+                self.color = (color.red, color.green, color.blue)
+            def set_colors(self, colors, fast=False):
+                self.pixel_updates += 1
+
+        devices = []
+        for group, selectors in engine.CONFIG["hardware"].items():
+            for selector in selectors:
+                devices.append(Device(len(devices), selector, engine.CONFIG["pixel_layouts"].get(group, [5])))
+
+        sdk = SimpleNamespace(devices=list(reversed(devices)), disconnect=lambda: None)
+
+        def run_clock(duration, callback):
+            for step in range(round(duration * 30) + 1):
+                callback(min(step / 30, duration))
+
+        with patch.object(engine, "OpenRGBClient", return_value=sdk), patch.object(engine, "run_clock", side_effect=run_clock), redirect_stdout(io.StringIO()):
+            instance = engine.LightingEngine()
+            try:
+                self.assertEqual(sum(map(len, instance.devices.values())), 7)
+                self.assertTrue(all(d.mode == "Direct" for d in devices))
+                for sequence, profile in (("blue-horizon", "day"), ("dark-horizon", "night-watch")):
+                    instance.play(sequence)
+                    self.assertEqual(instance.profile, profile)
+                    for group, color in engine.load_profile(profile).items():
+                        self.assertEqual(instance.current[group], color)
+                        self.assertTrue(all(d.color == color for d in instance.devices[group]))
+                self.assertGreater(instance.devices["ambient"][0].pixel_updates, 0)
+            finally:
+                instance.close()
+
+    def test_selector_must_match_exactly_once(self):
+        instance = engine.LightingEngine.__new__(engine.LightingEngine)
+        instance.client = SimpleNamespace(devices=[])
+        instance.devices = {}
+        with self.assertRaisesRegex(RuntimeError, "Unexpected hardware match"):
+            instance.discover()
+
+    def test_request_parser(self):
+        for payload in (b'[]\n', b'{"command": "play", "name": []}\n',
+                        b'{}\n', b'{"command": "status"}', b' ' * 4097):
+            with self.subTest(payload=payload[:100]):
+                with self.assertRaises(ValueError):
+                    engine.read_request(SimpleNamespace(makefile=lambda mode: io.BytesIO(payload)))
+        result = engine.read_request(SimpleNamespace(
+            makefile=lambda mode: io.BytesIO(b'{"command": "play", "name": "blue-horizon"}\n')))
+        self.assertEqual(result, {"command": "play", "name": "blue-horizon"})
+
+    def test_local_socket_and_malformed_requests(self):
+        try:
+            with socket.socket(socket.AF_UNIX):
+                pass
+        except PermissionError:
+            self.skipTest("Unix sockets are unavailable in this restricted environment")
+        class FakeEngine:
+            profile = None
+            devices = {"ambient": [object()]}
+            def apply_profile(self, name, duration=0):
+                self.profile = name
+            def play(self, name):
+                self.profile = engine.load_sequence(name)["final_profile"]
+        stop = threading.Event()
+        errors = []
+        def schedule():
+            if stop.is_set():
+                raise KeyboardInterrupt
+            return "day"
+        def runner():
+            try:
+                engine.serve(FakeEngine())
+            except KeyboardInterrupt:
+                pass
+            except BaseException as exc:
+                errors.append(exc)
+
+        with tempfile.TemporaryDirectory() as directory:
+            sock = Path(directory) / "control.sock"
+            marker = Path(directory) / "boot-initialized"
+            with patch.object(engine, "SOCKET_PATH", sock), patch.object(engine, "BOOT_MARKER", marker), patch.object(engine, "scheduled_profile", side_effect=schedule), redirect_stdout(io.StringIO()):
+                thread = threading.Thread(target=runner, daemon=True)
+                thread.start()
+                try:
+                    deadline = time.monotonic() + 3
+                    while not sock.exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertTrue(sock.exists(), repr(errors))
+                    self.assertEqual(sock.stat().st_mode & 0o777, 0o600)
+                    for payload in (b'[]\n', b'{"command": "play", "name": []}\n', b'{}\n'):
+                        with socket.socket(socket.AF_UNIX) as client:
+                            client.settimeout(2)
+                            client.connect(str(sock))
+                            client.sendall(payload)
+                            with client.makefile() as incoming:
+                                self.assertIn("error", json.loads(incoming.readline()))
+                    self.assertEqual(engine.remote_command("status"), 0)
+                    self.assertEqual(engine.remote_command("play", "dark-horizon"), 0)
+                finally:
+                    stop.set()
+                    thread.join(3)
+                self.assertFalse(thread.is_alive())
+                self.assertFalse(errors)
+                self.assertFalse(sock.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

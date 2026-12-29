@@ -1,0 +1,1152 @@
+#!/usr/bin/env python3
+
+"""
+Meridian Systems - Meridian Lighting Engine
+Configuration-driven lighting orchestration.
+"""
+
+import fcntl
+import json
+import json5
+import math
+import os
+import random
+import re
+import socket
+import sys
+
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from time import monotonic, sleep
+
+from openrgb import OpenRGBClient
+from openrgb.utils import RGBColor
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOCKET_PATH = Path("/run/meridian-lighting/control.sock")
+BOOT_MARKER = Path("/run/meridian-lighting/boot-initialized")
+LOCK_PATH = Path.home() / ".cache/meridian-lighting.lock"
+
+BLACK = (0, 0, 0)
+
+
+def log(message):
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    print(f"[{timestamp}] {message}", flush=True)
+
+
+def read_json(path):
+    return json5.loads(path.read_text(encoding="utf-8"), allow_duplicate_keys=False)
+
+
+def named_path(directory, name):
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
+        raise ValueError(f"Invalid configuration name: {name}")
+
+    return ROOT / directory / f"{name}.json"
+
+
+CONFIG = {}
+GROUPS = set()
+
+
+def finite_number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def valid_name(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", value) is not None
+
+
+def validate_engine_config(config):
+    """Validate settings before opening a socket or touching hardware."""
+    if not isinstance(config, dict):
+        raise ValueError("Engine configuration must be an object")
+    if not isinstance(config.get("system"), str) or not config["system"]:
+        raise ValueError("Missing system name")
+    sdk = config.get("sdk", {})
+    if not isinstance(sdk, dict) or not isinstance(sdk.get("host"), str) or not sdk["host"]:
+        raise ValueError("Invalid SDK host")
+    if type(sdk.get("port")) is not int or not 1 <= sdk["port"] <= 65535:
+        raise ValueError("Invalid SDK port")
+    fps = config.get("fps")
+    if not finite_number(fps) or fps <= 0:
+        raise ValueError("FPS must be finite and positive")
+    hardware = config.get("hardware")
+    if not isinstance(hardware, dict) or not hardware:
+        raise ValueError("At least one hardware group is required")
+    for group, selectors in hardware.items():
+        if not isinstance(group, str) or not group:
+            raise ValueError("Invalid hardware group name")
+        if not isinstance(selectors, list) or not selectors:
+            raise ValueError(f"Missing selectors: {group}")
+        for selector in selectors:
+            if not isinstance(selector, dict) or not isinstance(selector.get("name"), str) or not selector["name"]:
+                raise ValueError(f"Invalid selector: {group}")
+            if set(selector) - {"name", "serial", "address"}:
+                raise ValueError(f"Unknown selector field: {group}")
+            for field in ("serial", "address"):
+                if field in selector and (not isinstance(selector[field], str) or not selector[field]):
+                    raise ValueError(f"Invalid selector {field}: {group}")
+    layouts = config.get("pixel_layouts", {})
+    if not isinstance(layouts, dict):
+        raise ValueError("Pixel layouts must be an object")
+    for group, lengths in layouts.items():
+        if group not in hardware or len(hardware[group]) != 1:
+            raise ValueError(f"Pixel group requires one controller: {group}")
+        if not isinstance(lengths, list) or not lengths or any(type(n) is not int or n <= 0 for n in lengths):
+            raise ValueError(f"Invalid pixel zone lengths: {group}")
+    schedule = config.get("schedule")
+    if not isinstance(schedule, dict):
+        raise ValueError("Missing schedule")
+    for key in ("day_start", "night_start"):
+        value = schedule.get(key)
+        if not isinstance(value, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", value):
+            raise ValueError(f"Invalid schedule time: {key}")
+    if schedule["day_start"] >= schedule["night_start"]:
+        raise ValueError("day_start must precede night_start on the same day")
+    for category in ("boot", "transitions"):
+        actions = schedule.get(category)
+        if not isinstance(actions, dict) or set(actions) != {"day", "night-watch"}:
+            raise ValueError(f"{category} requires day and night-watch actions")
+        for slot, action in actions.items():
+            if not isinstance(action, dict) or ("sequence" in action) == ("profile" in action):
+                raise ValueError(f"Invalid scheduled action: {category}/{slot}")
+            if "sequence" in action:
+                if set(action) != {"sequence"} or not valid_name(action["sequence"]):
+                    raise ValueError(f"Invalid scheduled sequence: {category}/{slot}")
+            else:
+                fade = action.get("fade", 0)
+                if set(action) - {"profile", "fade"} or not valid_name(action["profile"]) or not finite_number(fade) or fade < 0:
+                    raise ValueError(f"Invalid scheduled profile: {category}/{slot}")
+
+
+def configure(path=None):
+    global CONFIG, GROUPS
+    path = path or ROOT / "config/engine.json"
+    if not path.is_file():
+        raise ValueError("Missing config/engine.json; copy config/engine.example.json and customize it first")
+    config = read_json(path)
+    validate_engine_config(config)
+    CONFIG = config
+    GROUPS = set(config["hardware"])
+
+
+def valid_color(color):
+    return (
+        isinstance(color, list)
+        and len(color) == 3
+        and all(
+            type(value) is int and 0 <= value <= 255
+            for value in color
+        )
+    )
+
+
+def load_profile(name):
+    profile = read_json(named_path("profiles", name))
+
+    if not isinstance(profile, dict) or set(profile) != GROUPS:
+        raise ValueError(f"Invalid profile groups: {name}")
+
+    for group, color in profile.items():
+        if not valid_color(color):
+            raise ValueError(f"Invalid color: {name}/{group}")
+
+    return {
+        group: tuple(color)
+        for group, color in profile.items()
+    }
+
+
+def load_sequence(name):
+    sequence = read_json(named_path("sequences", name))
+
+    if not isinstance(sequence, dict):
+        raise ValueError("Sequence must be an object")
+    if not isinstance(sequence.get("title"), str) or not sequence["title"].strip():
+        raise ValueError("Sequence title must be non-empty")
+    duration = sequence.get("duration")
+
+    if not finite_number(duration) or duration <= 0:
+        raise ValueError("Sequence duration must be positive")
+
+    if not isinstance(sequence.get("tracks"), dict) or set(sequence["tracks"]) != GROUPS:
+        raise ValueError(f"Invalid sequence groups: {name}")
+
+    final_profile = load_profile(sequence["final_profile"])
+
+    for group, frames in sequence["tracks"].items():
+        if not isinstance(frames, list) or not frames or any(not isinstance(f, list) or len(f) != 2 for f in frames) or frames[0][0] != 0:
+            raise ValueError(
+                f"Track must begin at zero: {group}"
+            )
+
+        previous = -1
+
+        for timestamp, color in frames:
+            if not finite_number(timestamp) or not previous < timestamp <= duration:
+                raise ValueError(
+                    f"Invalid keyframe time: {group}"
+                )
+
+            if not valid_color(color):
+                raise ValueError(
+                    f"Invalid keyframe color: {group}"
+                )
+
+            previous = timestamp
+
+        if tuple(frames[-1][1]) != final_profile[group]:
+            raise ValueError(
+                f"Final keyframe/profile mismatch: {group}"
+            )
+
+    effect_groups = set()
+
+    effects = sequence.get("effects", [])
+    if not isinstance(effects, list):
+        raise ValueError("Effects must be a list")
+    for effect in effects:
+        if not isinstance(effect, dict) or not isinstance(effect.get("group"), str):
+            raise ValueError("Invalid effect")
+        group = effect["group"]
+
+        if effect["type"] != "sparkle":
+            raise ValueError(
+                f"Unknown effect: {effect['type']}"
+            )
+
+        if group not in CONFIG.get("pixel_layouts", {}):
+            raise ValueError(
+                f"Missing pixel layout: {group}"
+            )
+
+        if group in effect_groups:
+            raise ValueError(
+                f"Multiple effects on group: {group}"
+            )
+
+        effect_groups.add(group)
+
+        if not valid_color(effect["color"]):
+            raise ValueError("Invalid sparkle color")
+
+        if not all(finite_number(effect.get(field)) for field in
+                   ("intensity", "start", "duration", "duration_min", "duration_max",
+                    "interval_min", "interval_max")):
+            raise ValueError("Effect timing and intensity must be finite numbers")
+        if not 0 <= effect["intensity"] <= 1:
+            raise ValueError("Invalid sparkle intensity")
+
+        if effect["start"] < 0 or effect["duration"] <= 0:
+            raise ValueError("Invalid effect timing")
+
+        if effect["start"] + effect["duration"] > duration:
+            raise ValueError("Effect exceeds sequence duration")
+
+        if not (
+            0 < effect["duration_min"] <= effect["duration_max"]
+        ):
+            raise ValueError("Invalid sparkle duration range")
+
+        if not (
+            0 < effect["interval_min"] <= effect["interval_max"]
+        ):
+            raise ValueError("Invalid sparkle interval range")
+
+        if type(effect.get("max_per_zone")) is not int or effect["max_per_zone"] < 1:
+            raise ValueError("Invalid sparkle limit")
+
+    return sequence
+
+
+def blend(start, end, progress):
+    progress = max(0.0, min(1.0, progress))
+
+    return tuple(
+        round(a + (b - a) * progress)
+        for a, b in zip(start, end)
+    )
+
+
+def interpolate(start, end, progress):
+    progress = max(0.0, min(1.0, progress))
+    eased = (1 - math.cos(math.pi * progress)) / 2
+
+    return blend(start, end, eased)
+
+
+def keyframe_color(frames, elapsed):
+    if elapsed <= frames[0][0]:
+        return tuple(frames[0][1])
+
+    for index in range(1, len(frames)):
+        previous_time, previous_color = frames[index - 1]
+        next_time, next_color = frames[index]
+
+        if elapsed <= next_time:
+            progress = (
+                (elapsed - previous_time)
+                / (next_time - previous_time)
+            )
+
+            return interpolate(
+                previous_color,
+                next_color,
+                progress
+            )
+
+    return tuple(frames[-1][1])
+
+
+def run_clock(duration, callback):
+    fps = CONFIG["fps"]
+    started = monotonic()
+
+    while True:
+        elapsed = min(
+            monotonic() - started,
+            duration
+        )
+
+        callback(elapsed)
+
+        if elapsed >= duration:
+            break
+
+        next_frame = int(elapsed * fps) + 1
+        deadline = started + next_frame / fps
+
+        sleep(max(0, deadline - monotonic()))
+
+
+class SparkleEffect:
+
+    def __init__(self, config, zone_lengths):
+        self.config = config
+        self.rng = random.Random()
+        self.zones = []
+
+        offset = 0
+
+        for length in zone_lengths:
+            self.zones.append({
+                "offset": offset,
+                "length": length,
+                "sparkles": [],
+                "next_sparkle": self.rng.uniform(0, 0.1),
+            })
+
+            offset += length
+
+        self.led_count = offset
+
+    def active(self, elapsed):
+        local = elapsed - self.config["start"]
+
+        return 0 < local < self.config["duration"]
+
+    def render(self, elapsed, background):
+        config = self.config
+
+        local = elapsed - config["start"]
+        duration = config["duration"]
+
+        colors = [background] * self.led_count
+
+        if not self.active(elapsed):
+            return colors
+
+        envelope = math.sin(math.pi * local / duration)
+
+        for zone in self.zones:
+
+            zone["sparkles"] = [
+                event for event in zone["sparkles"]
+                if local < event["start"] + event["duration"]
+            ]
+
+            if local >= zone["next_sparkle"]:
+
+                zone["next_sparkle"] = (
+                    local + self.rng.uniform(
+                        config["interval_min"],
+                        config["interval_max"]
+                    )
+                )
+
+                if (
+                    len(zone["sparkles"])
+                    < config["max_per_zone"]
+                    and self.rng.random() < envelope
+                ):
+                    occupied = {
+                        event["led"]
+                        for event in zone["sparkles"]
+                    }
+
+                    available = [
+                        index
+                        for index in range(zone["length"])
+                        if index not in occupied
+                    ]
+
+                    if available:
+                        zone["sparkles"].append({
+                            "led": self.rng.choice(available),
+                            "start": local,
+                            "duration": self.rng.uniform(
+                                config["duration_min"],
+                                config["duration_max"]
+                            ),
+                            "strength": self.rng.uniform(
+                                0.65, 1.0
+                            ),
+                        })
+
+            for event in zone["sparkles"]:
+
+                progress = (
+                    (local - event["start"])
+                    / event["duration"]
+                )
+
+                progress = max(0.0, min(1.0, progress))
+
+                pulse = math.sin(math.pi * progress) ** 2
+
+                intensity = (
+                    pulse
+                    * config["intensity"]
+                    * event["strength"]
+                    * envelope
+                )
+
+                index = zone["offset"] + event["led"]
+
+                colors[index] = blend(
+                    background,
+                    config["color"],
+                    intensity
+                )
+
+        return colors
+
+
+class LightingEngine:
+
+    def __init__(self):
+        self.client = None
+        self.devices = {}
+        self.last = {}
+        self.current = {}
+        self.profile = None
+
+        try:
+            self.connect()
+            self.discover()
+
+            for devices in self.devices.values():
+                for device in devices:
+                    device.set_mode("Direct")
+
+        except BaseException:
+            self.close()
+            raise
+
+    def connect(self):
+
+        for attempt in range(1, 21):
+            try:
+                self.client = OpenRGBClient(
+                    address=CONFIG["sdk"]["host"],
+                    port=CONFIG["sdk"]["port"],
+                    name="Meridian Lighting Engine"
+                )
+
+                log("Connected to OpenRGB SDK")
+                return
+
+            except Exception as exc:
+                log(
+                    f"SDK connection attempt "
+                    f"{attempt}/20: {exc}"
+                )
+
+                sleep(2)
+
+        raise RuntimeError("Unable to connect to OpenRGB")
+
+    def discover(self):
+        selected_ids = set()
+
+        for group, selectors in CONFIG["hardware"].items():
+
+            devices = []
+
+            for selector in selectors:
+
+                matches = []
+
+                for device in self.client.devices:
+
+                    if device.name != selector["name"]:
+                        continue
+
+                    if (
+                        "serial" in selector
+                        and device.metadata.serial
+                        != selector["serial"]
+                    ):
+                        continue
+
+                    if (
+                        "address" in selector
+                        and not device.metadata.location.endswith(
+                            "address " + selector["address"]
+                        )
+                    ):
+                        continue
+
+                    matches.append(device)
+
+                if len(matches) != 1:
+                    raise RuntimeError(
+                        f"Unexpected hardware match: {selector}"
+                    )
+
+                device = matches[0]
+
+                if device.device_id in selected_ids:
+                    raise RuntimeError(
+                        f"Duplicate controller: {selector}"
+                    )
+
+                selected_ids.add(device.device_id)
+                devices.append(device)
+
+            self.devices[group] = devices
+
+            log(
+                f"Hardware group {group}: "
+                f"{len(devices)} controller(s)"
+            )
+
+        for group, expected in CONFIG.get(
+            "pixel_layouts", {}
+        ).items():
+
+            if len(self.devices[group]) != 1:
+                raise RuntimeError(
+                    f"Pixel group requires one controller: {group}"
+                )
+
+            device = self.devices[group][0]
+
+            actual = [
+                len(zone.leds)
+                for zone in device.zones
+            ]
+
+            if (
+                actual != expected
+                or sum(actual) != len(device.leds)
+            ):
+                raise RuntimeError(
+                    f"Unexpected pixel layout: {group}"
+                )
+
+            log(
+                f"Pixel group {group}: "
+                f"{sum(actual)} LEDs, {len(actual)} zones"
+            )
+
+    def solid(self, group, color):
+        color = tuple(color)
+        signature = ("solid", color)
+
+        if self.last.get(group) != signature:
+
+            for device in self.devices[group]:
+                device.set_color(
+                    RGBColor(*color),
+                    fast=True
+                )
+
+            self.last[group] = signature
+
+        self.current[group] = color
+
+    def pixels(self, group, colors, background):
+        colors = tuple(colors)
+        signature = ("pixels", colors)
+
+        if self.last.get(group) != signature:
+
+            self.devices[group][0].set_colors(
+                [RGBColor(*color) for color in colors],
+                fast=True
+            )
+
+            self.last[group] = signature
+
+        self.current[group] = tuple(background)
+
+    def apply_profile(self, name, duration=0):
+        target = load_profile(name)
+
+        initial = {
+            group: self.current.get(group, color)
+            for group, color in target.items()
+        }
+
+        if duration > 0:
+
+            def frame(elapsed):
+                for group, color in target.items():
+                    self.solid(
+                        group,
+                        interpolate(
+                            initial[group],
+                            color,
+                            elapsed / duration
+                        )
+                    )
+
+            run_clock(duration, frame)
+
+        for group, color in target.items():
+            self.solid(group, color)
+
+        self.profile = name
+
+        log(f"Profile established: {name}")
+
+    def play(self, name):
+        sequence = load_sequence(name)
+
+        effects = {
+            effect["group"]: SparkleEffect(
+                effect,
+                CONFIG["pixel_layouts"][effect["group"]]
+            )
+            for effect in sequence.get("effects", [])
+        }
+
+        log(
+            f"Playing {sequence['title']} "
+            f"({sequence['duration']:.2f}s)"
+        )
+
+        self.profile = None
+
+        def frame(elapsed):
+
+            for group, frames in sequence["tracks"].items():
+
+                background = keyframe_color(
+                    frames,
+                    elapsed
+                )
+
+                effect = effects.get(group)
+
+                if effect and effect.active(elapsed):
+
+                    self.pixels(
+                        group,
+                        effect.render(
+                            elapsed,
+                            background
+                        ),
+                        background
+                    )
+
+                else:
+                    self.solid(group, background)
+
+        try:
+            run_clock(
+                float(sequence["duration"]),
+                frame
+            )
+
+        except BaseException:
+            try:
+                self.apply_profile(
+                    sequence["final_profile"]
+                )
+            except Exception as exc:
+                log(f"Unable to restore final profile: {exc}")
+
+            raise
+
+        self.apply_profile(sequence["final_profile"])
+
+        log(f"Sequence complete: {sequence['title']}")
+
+    def close(self):
+        if self.client is not None:
+            self.client.disconnect()
+            self.client = None
+
+
+@contextmanager
+def exclusive_control():
+
+    LOCK_PATH.parent.mkdir(
+        parents=True,
+        exist_ok=True
+    )
+
+    with LOCK_PATH.open("a") as lock:
+
+        try:
+            fcntl.flock(
+                lock,
+                fcntl.LOCK_EX | fcntl.LOCK_NB
+            )
+        except BlockingIOError:
+            raise RuntimeError(
+                "Another Meridian Lighting Engine "
+                "process is already running"
+            )
+
+        yield
+
+
+def scheduled_profile():
+    now = datetime.now().strftime("%H:%M")
+
+    schedule = CONFIG["schedule"]
+
+    if schedule["day_start"] <= now < schedule["night_start"]:
+        return "day"
+
+    return "night-watch"
+
+
+def execute_action(engine, action):
+
+    if "sequence" in action:
+        engine.play(action["sequence"])
+
+    elif "profile" in action:
+        engine.apply_profile(
+            action["profile"],
+            float(action.get("fade", 0))
+        )
+
+    else:
+        raise ValueError("Invalid scheduled action")
+
+
+def read_request(connection):
+    with connection.makefile("rb") as incoming:
+        line = incoming.readline(4097)
+    if len(line) > 4096 or not line.endswith(b"\n"):
+        raise ValueError("Invalid command framing")
+    request = json.loads(line)
+    if not isinstance(request, dict) or not isinstance(request.get("command"), str):
+        raise ValueError("Invalid command request")
+    if request["command"] in ("play", "profile") and not valid_name(request.get("name")):
+        raise ValueError("Invalid configuration name")
+    return request
+
+
+def send_reply(connection, reply):
+
+    try:
+        connection.sendall(
+            (json.dumps(reply) + "\n").encode()
+        )
+    except OSError:
+        pass
+
+
+def serve(engine):
+
+    slot = scheduled_profile()
+
+    if BOOT_MARKER.exists():
+
+        log("Service restart; restoring current profile")
+
+        engine.apply_profile(slot)
+
+    else:
+
+        log(f"Initial startup: {slot}")
+
+        execute_action(
+            engine,
+            CONFIG["schedule"]["boot"][slot]
+        )
+
+        BOOT_MARKER.touch()
+
+    SOCKET_PATH.unlink(missing_ok=True)
+
+    with socket.socket(
+        socket.AF_UNIX,
+        socket.SOCK_STREAM
+    ) as server:
+
+        server.bind(str(SOCKET_PATH))
+
+        os.chmod(SOCKET_PATH, 0o600)
+
+        server.listen(4)
+        server.settimeout(1.0)
+
+        log("Lighting command interface ready")
+
+        try:
+            while True:
+
+                desired = scheduled_profile()
+
+                if desired != slot:
+
+                    log(
+                        f"Scheduled transition: "
+                        f"{slot} -> {desired}"
+                    )
+
+                    if engine.profile != desired:
+
+                        execute_action(
+                            engine,
+                            CONFIG["schedule"][
+                                "transitions"
+                            ][desired]
+                        )
+
+                    slot = desired
+
+                try:
+                    connection, _ = server.accept()
+                except socket.timeout:
+                    continue
+
+                with connection:
+
+                    connection.settimeout(5.0)
+
+                    try:
+                        request = read_request(connection)
+
+                        command = request["command"]
+
+                        if command == "status":
+
+                            reply = {
+                                "status": "online",
+                                "system": CONFIG["system"],
+                                "profile": engine.profile,
+                                "scheduled_profile": slot,
+                                "controllers": sum(
+                                    len(devices)
+                                    for devices in
+                                    engine.devices.values()
+                                ),
+                            }
+
+                        elif command == "play":
+
+                            engine.play(request["name"])
+
+                            reply = {
+                                "status": "complete",
+                                "profile": engine.profile,
+                            }
+
+                        elif command == "profile":
+
+                            engine.apply_profile(
+                                request["name"],
+                                2.5
+                            )
+
+                            reply = {
+                                "status": "complete",
+                                "profile": engine.profile,
+                            }
+
+                        else:
+                            raise ValueError(
+                                f"Unknown command: {command}"
+                            )
+
+                    except (
+                        ValueError,
+                        KeyError,
+                        FileNotFoundError,
+                        TypeError,
+                        socket.timeout,
+                        ConnectionError
+                    ) as exc:
+
+                        reply = {"error": str(exc)}
+
+                    except Exception as exc:
+
+                        send_reply(
+                            connection,
+                            {"error": str(exc)}
+                        )
+
+                        raise
+
+                    send_reply(connection, reply)
+
+        finally:
+            SOCKET_PATH.unlink(missing_ok=True)
+
+
+def remote_command(command, name=None):
+
+    request = {"command": command}
+
+    if name is not None:
+        request["name"] = name
+
+    with socket.socket(
+        socket.AF_UNIX,
+        socket.SOCK_STREAM
+    ) as client:
+
+        client.settimeout(120)
+
+        client.connect(str(SOCKET_PATH))
+
+        client.sendall(
+            (json.dumps(request) + "\n").encode()
+        )
+
+        with client.makefile("r") as incoming:
+            reply = json.loads(incoming.readline())
+
+        print(json.dumps(reply, indent=2))
+
+        return 1 if "error" in reply else 0
+
+
+def validate():
+
+    for path in sorted(
+        (ROOT / "profiles").glob("*.json")
+    ):
+        load_profile(path.stem)
+
+        print(f"[PASS] Profile: {path.stem}")
+
+    for path in sorted(
+        (ROOT / "sequences").glob("*.json")
+    ):
+        sequence = load_sequence(path.stem)
+
+        print(
+            f"[PASS] Sequence: {path.stem} "
+            f"({sequence['duration']:.2f}s)"
+        )
+
+    for category in ("boot", "transitions"):
+        for slot, action in CONFIG["schedule"][category].items():
+
+            if "sequence" in action:
+                sequence = load_sequence(action["sequence"])
+                if sequence["final_profile"] != slot:
+                    raise ValueError(f"Scheduled sequence must finish in {slot}")
+
+            elif "profile" in action:
+                load_profile(action["profile"])
+                if action["profile"] != slot:
+                    raise ValueError(f"Scheduled profile must be {slot}")
+
+            else:
+                raise ValueError(
+                    f"Invalid schedule action: {category}"
+                )
+
+    print("[PASS] Schedule configuration validated")
+
+
+
+def print_help():
+
+    print("""
+========================================================
+ MERIDIAN SYSTEMS
+ MERIDIAN LIGHTING ENGINE - v0.1.3
+========================================================
+
+ Configuration-driven lighting orchestration
+
+USAGE
+
+  meridian-lighting [command] [argument]
+
+COMMANDS
+
+  status             Display engine status
+  list               List available sequences
+  play <sequence>    Execute a lighting sequence
+  profile <name>     Apply a lighting profile
+  validate           Validate configuration files
+  test <sequence>    Run a standalone hardware test
+  serve              Start the lighting engine
+  --help, -h, help   Display this help information
+
+AVAILABLE PROFILES
+""")
+
+    for path in sorted((ROOT / "profiles").glob("*.json")):
+        print(f"  {path.stem}")
+
+    print("\nAVAILABLE SEQUENCES\n")
+
+    for path in sorted((ROOT / "sequences").glob("*.json")):
+        sequence = load_sequence(path.stem)
+
+        print(
+            f"  {path.stem:20} "
+            f"{sequence['duration']:5.1f}s  "
+            f"{sequence['title']}"
+        )
+
+    print("""
+EXAMPLES
+
+  meridian-lighting status
+  meridian-lighting play blue-horizon
+  meridian-lighting play dark-horizon
+  meridian-lighting profile day
+  meridian-lighting profile night-watch
+  meridian-lighting profile blackout
+
+NOTES
+
+  Sequence and profile changes do not require a restart.
+  Hardware and schedule changes require a service restart.
+  Standalone tests require the production engine to stop.
+
+SERVICE MANAGEMENT
+
+  sudo systemctl status meridian-lighting.service
+  sudo systemctl restart meridian-lighting.service
+  sudo journalctl -u meridian-lighting.service -f
+
+========================================================
+""")
+
+
+def main():
+
+    args = sys.argv[1:]
+    configure()
+
+    if not args or args[0] in ("--help", "-h", "help"):
+        import io
+        import shutil
+        import subprocess
+
+        from contextlib import redirect_stdout
+
+        buffer = io.StringIO()
+
+        with redirect_stdout(buffer):
+            print_help()
+
+        output = buffer.getvalue()
+        pager = shutil.which("less")
+
+        if sys.stdout.isatty() and pager:
+            subprocess.run(
+                [pager, "-F", "-R", "-X"],
+                input=output,
+                text=True,
+                check=False
+            )
+        else:
+            print(output, end="")
+
+        return 0
+
+    command = args[0]
+
+    if command == "validate":
+        validate()
+        return 0
+
+    if command == "list":
+
+        for path in sorted(
+            (ROOT / "sequences").glob("*.json")
+        ):
+
+            sequence = load_sequence(path.stem)
+
+            print(
+                f"{path.stem:20} "
+                f"{sequence['duration']:5.1f}s  "
+                f"{sequence['title']}"
+            )
+
+        return 0
+
+    if command in ("test", "serve"):
+
+        if command == "test" and len(args) != 2:
+            raise ValueError("Specify a sequence name")
+
+        if command == "test":
+            load_sequence(args[1])
+        else:
+            validate()
+
+        with exclusive_control():
+
+            engine = LightingEngine()
+
+            try:
+
+                if command == "test":
+                    engine.play(args[1])
+
+                else:
+                    serve(engine)
+
+            finally:
+                engine.close()
+
+        return 0
+
+    if command == "status":
+        return remote_command("status")
+
+    if command in ("play", "profile"):
+
+        if len(args) != 2:
+            raise ValueError("Specify a configuration name")
+
+        return remote_command(command, args[1])
+
+    raise ValueError(f"Unknown command: {command}")
+
+
+if __name__ == "__main__":
+
+    try:
+        sys.exit(main())
+
+    except KeyboardInterrupt:
+        log("Interrupted")
+        sys.exit(130)
+
+    except Exception as exc:
+        log(f"[ERROR] {exc}")
+        sys.exit(1)

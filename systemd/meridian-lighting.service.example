@@ -1,0 +1,21 @@
+[Unit]
+Description=Meridian Systems - Lighting Engine
+Requires=openrgb.service
+After=openrgb.service
+PartOf=openrgb.service
+
+[Service]
+Type=simple
+User=YOUR_SERVICE_USER
+Group=YOUR_SERVICE_GROUP
+WorkingDirectory=/opt/meridian-lighting
+ExecStart=/opt/meridian-lighting/.venv/bin/python /opt/meridian-lighting/src/engine.py serve
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=meridian-lighting
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

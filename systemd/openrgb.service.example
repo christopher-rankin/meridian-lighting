@@ -1,0 +1,14 @@
+[Unit]
+Description=OpenRGB SDK Server
+After=systemd-modules-load.service
+
+[Service]
+Type=simple
+User=YOUR_SERVICE_USER
+Group=YOUR_SERVICE_GROUP
+ExecStart=/usr/local/bin/openrgb --noautoconnect --server --server-host 127.0.0.1 --server-port 6742
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

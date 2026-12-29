@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+*.log
+*.backup*
+.env
+.env.*
+config/engine.json
+config/keystone.json
+*.tar.gz
