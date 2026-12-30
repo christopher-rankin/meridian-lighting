@@ -16,6 +16,7 @@ The goal is to make lighting sequences **data, not code**. New sequences using t
 - [Lighting sequences and profiles](#lighting-sequences-and-profiles)
 - [Architecture](#architecture)
 - [Keystone controller and zone map](docs/keystone-mapping.md)
+- [Device names, aliases and pixel addressing](docs/lighting-addresses.md)
 - [Repository structure](#repository-structure)
 - [Installation](#installation)
 - [Command-line reference](#command-line-reference)
@@ -32,6 +33,7 @@ The goal is to make lighting sequences **data, not code**. New sequences using t
 | --- | --- |
 | Configuration-driven animation | Define sequences, profiles and schedules in JSON5 documents. |
 | Smooth transitions | Cosine-eased RGB interpolation between timed keyframes. |
+| Configurable lighting addresses | User-defined device names, aliases and one-based ARGB pixel addresses; direct device and pixel overrides. |
 | Configurable logical lighting zones | Assign entire controllers, individual SDK zones or selected LEDs to user-defined, non-overlapping logical zones. Each zone declares a baseline effect. |
 | Addressable pixel effects | Randomized, individually animated LED sparkles with independently managed zones. |
 | Reverse starfield | Use darker sparkles against an illuminated background, fading into darkness. |
@@ -166,12 +168,13 @@ meridian-lighting/
 │   ├── blue-horizon.json
 │   └── dark-horizon.json
 ├── src/
-│   └── engine.py           # CLI, daemon, scheduler, renderer and hardware interface
+│   ├── engine.py           # CLI, daemon, scheduler, renderer and hardware interface
+│   └── addressing.py       # Configurable device and pixel address resolver
 ├── requirements.txt        # Pinned Python dependencies
 ├── .gitignore              # Excludes runtime data and host-specific configuration
 ├── systemd/                # Service templates and CLI launcher
 ├── tests/                  # Automated offline and integration tests
-└── docs/                   # Keystone mapping, zone configuration guide and release notes
+└── docs/                   # Keystone mapping, address/zone guides and release notes
 ```
 
 Copy `config/engine.example.json` to `config/engine.json` and customize the hardware selectors before use. The active file is intentionally ignored by Git; no private host configuration is included. The service deployment can be kept separate from the development checkout. Do not commit virtual environments, host-specific serial numbers, credentials, runtime sockets or logs.
@@ -243,6 +246,7 @@ Usage: meridian-lighting [command] [argument]
 Commands:
   status                  Display the running engine's status
   list                    List available lighting sequences
+  addresses               List configured device and pixel addresses
   play <sequence>          Ask the daemon to play a sequence
   profile <name>           Fade to a steady-state lighting profile
   validate                Validate profiles, sequences and schedule configuration
@@ -285,6 +289,7 @@ meridian-lighting validate
 | `list` | Lists sequence configuration names, titles and durations. |
 | `play` | Uses the running daemon to execute a named sequence and establish its final profile. |
 | `profile` | Uses the daemon to fade to a named profile (default fade: 2.5 seconds). |
+| `addresses` | Lists configured primary names, aliases, pixels and enabled states without accessing hardware. |
 | `validate` | Checks configuration consistency; does not demonstrate physical hardware operation. |
 | `test` | Connects directly to the SDK server for an animation test; stop the lighting daemon first. |
 | `serve` | Runs the daemon, ordinarily under systemd so its runtime directory and service lifecycle are managed. |
@@ -318,7 +323,7 @@ A shell-style `#` comment is not supported. The local command protocol remains s
 
 The commented [config/engine.example.json](config/engine.example.json) is a sanitized reference template. Copy it to `config/engine.json` and replace the serial placeholders and device selectors with your local inventory.
 
-The configuration separates physical `controllers` from logical `zones`. Each zone requires an explicit baseline `effect` (currently `"direct"`) and at least one light/controller member. Members can address whole controllers, individual SDK zones, or selected LEDs in an SDK zone. Multiple logical zones can share a controller only when their selected LEDs do not overlap. Every declared controller must belong to at least one zone.
+The configuration separates physical `controllers` from logical `zones`. Each zone requires an explicit baseline `effect` (currently `"direct"`) and at least one light/controller member. Members can address whole controllers, individual SDK zones, or selected LEDs in an SDK zone. Multiple logical zones can share a controller only when their selected LEDs do not overlap. Every declared controller must belong to at least one zone unless reserved by a disabled endpoint. Optional `devices` definitions add configurable primary addresses, aliases, ARGB pixel counts and ordering. The [lighting address guide](docs/lighting-addresses.md) explains address-based zone membership and direct target precedence.
 
 The [zone configuration guide](docs/zone-configuration.md) explains the schema, effect handling, validation, adding/removing zones, and migration from the legacy `hardware` / `pixel_layouts` configuration. The [Keystone mapping](docs/keystone-mapping.md) records the specific reference assignments and distinguishes configured SDK addresses from verified physical strips.
 
@@ -646,9 +651,9 @@ With the Python dependencies installed, run from the repository root:
 python -m unittest discover -s tests -v
 ```
 
-This suite exercises engine configuration, JSON5 parsing (including duplicate-key rejection), logical zone/effect validation, overlap rejection, independent SDK zone/LED targeting, multi-controller pixel dispatch, legacy map compatibility, invalid sequence parameters, keyframe interpolation, daylight boundaries, sparkle rendering, device matching, mocked SDK playback and local command handling. It uses the sanitized example rather than requiring local hardware. The Unix-socket integration test skips only when socket creation is prohibited by the execution environment.
+This suite exercises engine configuration, JSON5 parsing (including duplicate-key rejection), logical zone/effect validation, overlap rejection, independent SDK zone/LED targeting, multi-controller pixel dispatch, legacy map compatibility, device aliases, padded pixel addresses, disabled endpoints, ordering, capability checks and composited target overrides, invalid sequence parameters, keyframe interpolation, daylight boundaries, sparkle rendering, device matching, mocked SDK playback and local command handling. It uses the sanitized example rather than requiring local hardware. The Unix-socket integration test skips only when socket creation is prohibited by the execution environment.
 
-Expanded zone mapping branch verification: **15 passed, 1 skipped** under Python 3.12, using the pinned dependencies. The skipped test requires Unix socket support. Real-controller testing was previously performed on v0.1.2; The current changes require final target-host qualification before being considered a stable hardware release.
+Expanded addressing branch verification: **23 passed, 1 skipped** under Python 3.12, using the pinned dependencies. The skipped test requires Unix socket support. Real-controller testing was previously performed on v0.1.2; the current changes require final target-host qualification before being considered a stable hardware release.
 
 ### Current limitations
 

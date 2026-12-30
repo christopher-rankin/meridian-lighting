@@ -109,13 +109,17 @@ class EngineTests(unittest.TestCase):
 
     def test_mocked_hardware_playback(self):
         class Device:
-            def __init__(self, idx, selector, zone_lengths):
+            def __init__(self, idx, selector, zone_lengths, zone_names=None):
                 self.device_id = idx
                 self.name = selector["name"]
                 self.metadata = SimpleNamespace(serial=selector.get("serial", ""),
                                                 location="address " + selector.get("address", ""))
-                self.zones = [SimpleNamespace(leds=[None] * n) for n in zone_lengths]
-                self.leds = [None] * sum(zone_lengths)
+                self.leds = [SimpleNamespace(id=i) for i in range(sum(zone_lengths))]
+                self.zones = []
+                offset = 0
+                for i, n in enumerate(zone_lengths):
+                    self.zones.append(SimpleNamespace(leds=self.leds[offset:offset+n], name=zone_names[i] if zone_names else str(i)))
+                    offset += n
                 self.color = None
                 self.mode = None
                 self.modes = [SimpleNamespace(name="Direct", color_mode=engine.ModeColors.PER_LED)]
@@ -129,7 +133,7 @@ class EngineTests(unittest.TestCase):
 
         devices = []
         for definition in engine.CONTROLLERS.values():
-            devices.append(Device(len(devices), definition["selector"], definition.get("zone_lengths", [5])))
+            devices.append(Device(len(devices), definition["selector"], definition.get("zone_lengths", [5]), definition.get("zone_names")))
 
         sdk = SimpleNamespace(devices=list(reversed(devices)), disconnect=lambda: None)
 

@@ -1,8 +1,8 @@
 # Keystone controller and lighting zone map
 
-Keystone is the Meridian Lighting Engine reference host. This document records the existing **software configuration** before the case lighting expansion. The sanitized [engine configuration](../config/engine.example.json) implements the map below.
+Keystone is the Meridian Lighting Engine reference host. This document records the existing software configuration and SDK inventory captured on Keystone on December 30, 2026, before the case lighting expansion. The sanitized [engine configuration](../config/engine.example.json) implements the map below.
 
-The working reference has seven OpenRGB controllers in five logical lighting zones. This map is based on the repository's existing reference configuration and documented observations; no fresh inventory or physical cable tracing was performed for this revision. Local serial numbers are intentionally excluded. The additional strips, disconnected bottom strip, and future warp core are not assigned to hardware yet.
+The working reference has seven OpenRGB controllers in five logical lighting zones. This map combines the repository reference selectors with the user-provided December 30 SDK diagnostic capture. The capture verifies SDK indices, names and configured counts, not physical cable routing, slot identity or connected-pixel counts. No live hardware commands were issued from the development workspace. Local serial numbers are intentionally excluded. The additional strips, disconnected bottom strip, and future warp core are not assigned to hardware yet. See [lighting-addresses.md](lighting-addresses.md) for the configurable addressing model.
 
 ## Controller inventory
 
@@ -44,7 +44,59 @@ The existing configuration expects the Aura Terminal to report five zones, each 
 | 3 | 30 | `ambient` | To be traced |
 | 4 | 30 | `ambient` | To be traced |
 
-The SDK zone names, physical output/header correspondence, actual strip counts and orientation have not been verified in this revision. Do not assume that SDK indices correspond one-to-one with the Terminal's physical connectors. The factory case lighting's controller/header and the disconnected bottom strip's connection also remain to be traced. The motherboard is currently mapped as one controller; its individual SDK zones and LED counts have not been captured.
+The SDK names are Addressable RGB Header 1 through 5 in zero-based SDK order. Physical output/header correspondence, actual strip counts and orientation have not been verified in this revision. Do not assume that SDK indices correspond one-to-one with the Terminal's physical connectors. The factory case lighting's controller/header and the disconnected bottom strip's connection also remain to be traced. The motherboard remains one baseline logical zone, with individual named endpoint overrides available as described below.
+
+## Observed SDK capabilities
+
+| Controller | SDK zones | Configured addresses |
+| --- | --- | ---: |
+| AMD Wraith Prism | 0 Logo (1), 1 Fan (1), 2 Ring (15) | 17 |
+| Each ENE DRAM (four total) | 0 DRAM or Unknown (5 each) | 20 total |
+| ASUS ROG AURA Terminal | 0–4 Addressable RGB Header 1–5 (30 each) | 150 |
+| ASUS TUF Gaming X570-Plus (Wi-Fi) | 0 Aura Mainboard (5), 1 Addressable RGB Header 1 (30) | 35 |
+
+All seven reported Direct mode. Mode names do not prove per-LED color
+capability or optical correctness; the engine checks Direct mode's color
+capability on connection. Motherboard SDK zone 0 lists onboard LED 1–3,
+then analog RGB Header 1 and 2. The analog headers themselves are not
+pixel addressable.
+
+## Default logical device addresses
+
+All twenty requested endpoints are declared; 14 have verified SDK mappings,
+six remain disabled pending physical verification. Active template
+addresses do not imply a physical LED strip is connected.
+
+| Default address | SDK mapping | Individual ARGB addresses / state |
+| --- | --- | --- |
+| `wraith-logo.argb` | CPU zone 0 | .01 |
+| `wraith-fan.argb` | CPU zone 1 | .01 |
+| `wraith-ring.argb` | CPU zone 2 | .01–.15 |
+| `dimm01.argb` | Slot-to-SMBus pending | 5 SDK LEDs; disabled |
+| `dimm02.argb` | Slot-to-SMBus pending | 5 SDK LEDs; disabled |
+| `dimm03.argb` | Slot-to-SMBus pending | 5 SDK LEDs; disabled |
+| `dimm04.argb` | Slot-to-SMBus pending | 5 SDK LEDs; disabled |
+| `aura00.argb` | Terminal zone 0 | .01–.30 |
+| `aura01.argb` | Terminal zone 1 | .01–.30 |
+| `aura02.argb` | Terminal zone 2 | .01–.30 |
+| `aura03.argb` | Terminal zone 3 | .01–.30 |
+| `aura04.argb` | Terminal zone 4 | .01–.30 |
+| `aura05.argb` | No sixth SDK zone observed | Disabled |
+| `case.argb` | Physical strip/channel pending | Disabled |
+| `motherboard01.led` | Mainboard zone 0, local LED 0 | Whole LED |
+| `motherboard02.led` | Mainboard zone 0, local LED 1 | Whole LED; alias `motherboard.02.led` |
+| `motherboard03.led` | Mainboard zone 0, local LED 2 | Whole LED |
+| `motherboard01.rgb` | Mainboard zone 0, local LED 3 | Whole RGB header |
+| `motherboard02.rgb` | Mainboard zone 0, local LED 4 | Whole RGB header |
+| `motherboard.argb.01` | Mainboard zone 1 | .01–.30 appended (e.g. `motherboard.argb.01.02`) |
+
+SDK zone and local LED indices are zero-based; logical pixel suffixes are
+one-based. The numbered DIMM endpoints have no guessed SMBus mappings.
+The existing outer/inner pair selectors still work. Once physical slots
+are identified, populate each controller mapping with its existing alias,
+SDK zone 0 and five pixels, then enable it. If the case strip matches an
+existing endpoint, make case.argb an alias instead of claiming identical
+physical lights twice.
 
 ## Before adding or reassigning case lighting
 

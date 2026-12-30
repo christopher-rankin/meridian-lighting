@@ -16,19 +16,25 @@
   // Zero is allowed for an unused empty SDK zone; it cannot be targeted.
   "controllers": {
     "cpu-cooler": {
-      "selector": { "name": "AMD Wraith Prism" }
+      "selector": { "name": "AMD Wraith Prism" },
+      "zone_lengths": [1, 1, 15],
+      "zone_names": ["Logo", "Fan", "Ring"]
     },
     "dimm-71": {
-      "selector": { "name": "ENE DRAM", "address": "0x71" }
+      "selector": { "name": "ENE DRAM", "address": "0x71" },
+      "zone_lengths": [5]
     },
     "dimm-72": {
-      "selector": { "name": "ENE DRAM", "address": "0x72" }
+      "selector": { "name": "ENE DRAM", "address": "0x72" },
+      "zone_lengths": [5]
     },
     "dimm-73": {
-      "selector": { "name": "ENE DRAM", "address": "0x73" }
+      "selector": { "name": "ENE DRAM", "address": "0x73" },
+      "zone_lengths": [5]
     },
     "dimm-70": {
-      "selector": { "name": "ENE DRAM", "address": "0x70" }
+      "selector": { "name": "ENE DRAM", "address": "0x70" },
+      "zone_lengths": [5]
     },
     "aura-terminal": {
       "selector": {
@@ -36,12 +42,270 @@
         "serial": "YOUR_TERMINAL_SERIAL"
       },
       // Existing configured SDK lengths, not verified physical strip counts.
-      "zone_lengths": [30, 30, 30, 30, 30]
+      "zone_lengths": [30, 30, 30, 30, 30],
+      "zone_names": ["Addressable RGB Header 1", "Addressable RGB Header 2",
+                     "Addressable RGB Header 3", "Addressable RGB Header 4",
+                     "Addressable RGB Header 5"]
     },
     "mainboard": {
       "selector": {
         "name": "ASUS TUF GAMING X570-PLUS (WI-FI)",
         "serial": "YOUR_MOTHERBOARD_SERIAL"
+      },
+      // Three LEDs and two analog header entries, then the ARGB header.
+      "zone_lengths": [5, 30],
+      "zone_names": ["Aura Mainboard", "Addressable RGB Header 1"]
+    }
+  },
+
+  // User-defined device IDs, primary addresses and aliases are independent
+  // of controller names. ARGB pixel names use a one-based minimum two-digit
+  // suffix; optional pixels.reverse or pixels.order changes logical LED order.
+  // Disabled definitions reserve names but do not create active address targets.
+  // Confirm the physical mapping before enabling pending endpoints.
+  "devices": {
+    "wraith-logo": {
+      "address": "wraith-logo.argb",
+      "enabled": true,
+      "type": "argb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "cpu-cooler",
+        "sdk_zone": 0
+      },
+      "pixels": {
+        "count": 1
+      }
+    },
+    "wraith-fan": {
+      "address": "wraith-fan.argb",
+      "enabled": true,
+      "type": "argb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "cpu-cooler",
+        "sdk_zone": 1
+      },
+      "pixels": {
+        "count": 1
+      }
+    },
+    "wraith-ring": {
+      "address": "wraith-ring.argb",
+      "enabled": true,
+      "type": "argb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "cpu-cooler",
+        "sdk_zone": 2
+      },
+      "pixels": {
+        "count": 15
+      }
+    },
+    "dimm01": {
+      "address": "dimm01.argb",
+      "enabled": false,
+      "type": "argb",
+      "effect": "direct",
+      "pixels": {
+        "count": 5
+      },
+      "notes": "Pending physical slot-to-SMBus identification; existing DIMM groups still operate."
+    },
+    "dimm02": {
+      "address": "dimm02.argb",
+      "enabled": false,
+      "type": "argb",
+      "effect": "direct",
+      "pixels": {
+        "count": 5
+      },
+      "notes": "Pending physical slot-to-SMBus identification; existing DIMM groups still operate."
+    },
+    "dimm03": {
+      "address": "dimm03.argb",
+      "enabled": false,
+      "type": "argb",
+      "effect": "direct",
+      "pixels": {
+        "count": 5
+      },
+      "notes": "Pending physical slot-to-SMBus identification; existing DIMM groups still operate."
+    },
+    "dimm04": {
+      "address": "dimm04.argb",
+      "enabled": false,
+      "type": "argb",
+      "effect": "direct",
+      "pixels": {
+        "count": 5
+      },
+      "notes": "Pending physical slot-to-SMBus identification; existing DIMM groups still operate."
+    },
+    "aura00": {
+      "address": "aura00.argb",
+      "enabled": true,
+      "type": "argb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "aura-terminal",
+        "sdk_zone": 0
+      },
+      "pixels": {
+        "count": 30
+      },
+      "notes": "SDK index, not verified physical connector/strip."
+    },
+    "aura01": {
+      "address": "aura01.argb",
+      "enabled": true,
+      "type": "argb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "aura-terminal",
+        "sdk_zone": 1
+      },
+      "pixels": {
+        "count": 30
+      },
+      "notes": "SDK index, not verified physical connector/strip."
+    },
+    "aura02": {
+      "address": "aura02.argb",
+      "enabled": true,
+      "type": "argb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "aura-terminal",
+        "sdk_zone": 2
+      },
+      "pixels": {
+        "count": 30
+      },
+      "notes": "SDK index, not verified physical connector/strip."
+    },
+    "aura03": {
+      "address": "aura03.argb",
+      "enabled": true,
+      "type": "argb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "aura-terminal",
+        "sdk_zone": 3
+      },
+      "pixels": {
+        "count": 30
+      },
+      "notes": "SDK index, not verified physical connector/strip."
+    },
+    "aura04": {
+      "address": "aura04.argb",
+      "enabled": true,
+      "type": "argb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "aura-terminal",
+        "sdk_zone": 4
+      },
+      "pixels": {
+        "count": 30
+      },
+      "notes": "SDK index, not verified physical connector/strip."
+    },
+    "aura05": {
+      "address": "aura05.argb",
+      "enabled": false,
+      "type": "argb",
+      "effect": "direct",
+      "notes": "No SDK zone index 5 was reported; leave disabled."
+    },
+    "case-strip": {
+      "address": "case.argb",
+      "enabled": false,
+      "type": "argb",
+      "effect": "direct",
+      "notes": "Pending physical strip/header and count verification; use an alias on the matching existing endpoint if the mapping is identical."
+    },
+    "motherboard-led1": {
+      "address": "motherboard01.led",
+      "enabled": true,
+      "type": "led",
+      "effect": "direct",
+      "mapping": {
+        "controller": "mainboard",
+        "sdk_zone": 0,
+        "leds": [
+          0
+        ]
+      }
+    },
+    "motherboard-led2": {
+      "address": "motherboard02.led",
+      "enabled": true,
+      "type": "led",
+      "effect": "direct",
+      "aliases": [
+        "motherboard.02.led"
+      ],
+      "mapping": {
+        "controller": "mainboard",
+        "sdk_zone": 0,
+        "leds": [
+          1
+        ]
+      }
+    },
+    "motherboard-led3": {
+      "address": "motherboard03.led",
+      "enabled": true,
+      "type": "led",
+      "effect": "direct",
+      "mapping": {
+        "controller": "mainboard",
+        "sdk_zone": 0,
+        "leds": [
+          2
+        ]
+      }
+    },
+    "motherboard-rgb1": {
+      "address": "motherboard01.rgb",
+      "enabled": true,
+      "type": "rgb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "mainboard",
+        "sdk_zone": 0,
+        "leds": [
+          3
+        ]
+      }
+    },
+    "motherboard-rgb2": {
+      "address": "motherboard02.rgb",
+      "enabled": true,
+      "type": "rgb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "mainboard",
+        "sdk_zone": 0,
+        "leds": [
+          4
+        ]
+      }
+    },
+    "motherboard-argb1": {
+      "address": "motherboard.argb.01",
+      "enabled": true,
+      "type": "argb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "mainboard",
+        "sdk_zone": 1
+      },
+      "pixels": {
+        "count": 30
       }
     }
   },
@@ -49,7 +313,9 @@
   // A logical zone is a nonempty collection of lights with a required effect.
   // 'direct' is the supported baseline: apply the configured profile color
   // or sequence keyframes. Sequences can layer a timed sparkle over it.
-  // Every controller must be assigned and no LED may be assigned twice.
+  // Every active controller must be assigned and no LED may be assigned twice.
+  // Controllers used only by disabled endpoints may remain unassigned.
+  // Named endpoint: { "address": "wraith-ring.argb" }
   // Whole device: { "controller": "aura-terminal" }
   // One SDK zone: { "controller": "aura-terminal", "zone": 0 }
   // Selected LEDs: { "controller": "aura-terminal", "zone": 0, "leds": [0, 1] }

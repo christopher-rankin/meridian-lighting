@@ -23,6 +23,11 @@ from time import monotonic, sleep
 from openrgb import OpenRGBClient
 from openrgb.utils import ModeColors, RGBColor
 
+if __package__:
+    from .addressing import AddressBook
+else:
+    from addressing import AddressBook
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SOCKET_PATH = Path("/run/meridian-lighting/control.sock")
@@ -53,6 +58,7 @@ GROUPS = set()
 CONTROLLERS = {}
 ZONES = {}
 PIXEL_LAYOUTS = {}
+ADDRESSES = AddressBook({}, {})
 
 
 def finite_number(value):
@@ -104,12 +110,14 @@ def legacy_mapping(config):
                 controllers[alias]["zone_lengths"] = layouts[group]
             members.append({"controller": alias})
         zones[group] = {"effect": "direct", "members": members}
-    return controllers, zones, layouts
+    return controllers, zones, layouts, AddressBook({}, {})
 
 
 def mapping(config):
     """Validate a logical zone map and derive pixel layouts for sequence effects."""
     if "controllers" not in config and "zones" not in config:
+        if "devices" in config:
+            raise ValueError("Device addresses require controllers/zones configuration")
         return legacy_mapping(config)
     if "hardware" in config or "pixel_layouts" in config:
         raise ValueError("Use controllers/zones or legacy hardware/pixel_layouts, not both")
@@ -124,7 +132,7 @@ def mapping(config):
     for alias, controller in controllers.items():
         if not isinstance(alias, str) or not alias.strip() or not isinstance(controller, dict):
             raise ValueError(f"Invalid controller: {alias}")
-        if set(controller) - {"selector", "zone_lengths"}:
+        if set(controller) - {"selector", "zone_lengths", "zone_names"}:
             raise ValueError(f"Unknown controller field: {alias}")
         validate_selector(controller.get("selector"), alias)
         if "zone_lengths" in controller:
@@ -132,6 +140,30 @@ def mapping(config):
             if (not isinstance(lengths, list) or not lengths or
                     any(type(n) is not int or n < 0 for n in lengths) or not any(lengths)):
                 raise ValueError(f"Invalid SDK zone lengths: {alias}")
+        if "zone_names" in controller:
+            names = controller["zone_names"]
+            lengths = controller.get("zone_lengths")
+            if (lengths is None or not isinstance(names, list) or len(names) != len(lengths)
+                    or any(not isinstance(n, str) or not n for n in names)):
+                raise ValueError(f"Invalid SDK zone names: {alias}")
+
+    book = AddressBook(config.get("devices", {}), controllers)
+    if book.definitions and "targets" in zones:
+        raise ValueError("targets is reserved for address overrides")
+    # Resolve named members to the existing exclusive physical mapping model.
+    normalized = {}
+    for name, zone in zones.items():
+        if not isinstance(zone, dict):
+            raise ValueError(f"Invalid lighting zone: {name}")
+        members = zone.get("members")
+        if isinstance(members, list):
+            members = [
+                book.resolve(member["address"]).member.copy()
+                if isinstance(member, dict) and set(member) == {"address"} else member
+                for member in members
+            ]
+        normalized[name] = {**zone, "members": members}
+    zones = normalized
 
     # A whole controller conflicts with every member on that controller.
     # A whole SDK zone conflicts with any LED selection in that SDK zone.
@@ -191,9 +223,12 @@ def mapping(config):
             layouts[name] = lengths
 
     unused = set(controllers) - set(claims)
-    if unused:
-        raise ValueError(f"Controllers without a configured zone/effect: {', '.join(sorted(unused))}")
-    return controllers, zones, layouts
+    invalid_unused = unused - book.pending_controllers
+    if invalid_unused:
+        raise ValueError(f"Controllers without a configured zone/effect: {', '.join(sorted(invalid_unused))}")
+    book.bind(zones, controllers, layouts)
+    # Disabled-only spare controllers are not discovered or written.
+    return {name: c for name, c in controllers.items() if name in claims}, zones, layouts, book
 
 
 def validate_engine_config(config):
@@ -239,14 +274,14 @@ def validate_engine_config(config):
 
 
 def configure(path=None):
-    global CONFIG, GROUPS, CONTROLLERS, ZONES, PIXEL_LAYOUTS
+    global CONFIG, GROUPS, CONTROLLERS, ZONES, PIXEL_LAYOUTS, ADDRESSES
     path = path or ROOT / "config/engine.json"
     if not path.is_file():
         raise ValueError("Missing config/engine.json; copy config/engine.example.json and customize it first")
     config = read_json(path)
-    controllers, zones, layouts = validate_engine_config(config)
+    controllers, zones, layouts, book = validate_engine_config(config)
     CONFIG = config
-    CONTROLLERS, ZONES, PIXEL_LAYOUTS = controllers, zones, layouts
+    CONTROLLERS, ZONES, PIXEL_LAYOUTS, ADDRESSES = controllers, zones, layouts, book
     GROUPS = set(zones)
 
 
@@ -261,20 +296,70 @@ def valid_color(color):
     )
 
 
-def load_profile(name):
+def target_color(value):
+    if isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        return tuple(int(value[i:i+2], 16) for i in (1, 3, 5))
+    if valid_color(value):
+        return tuple(value)
+    raise ValueError(f"Invalid target color: {value}")
+
+
+def target_tracks(targets, duration=None):
+    """Validate address overrides, normalize to tracks and reject alias duplicates."""
+    if not isinstance(targets, dict):
+        raise ValueError("targets must be an object")
+    result = []
+    seen = set()
+    for name, target in targets.items():
+        address = ADDRESSES.resolve(name)
+        if address.identity in seen:
+            raise ValueError(f"Duplicate target via primary name or alias: {name}")
+        seen.add(address.identity)
+        if not isinstance(target, dict) or target.get("effect") != "direct":
+            raise ValueError(f"Target {name} requires effect 'direct'")
+        if set(target) == {"effect", "color"}:
+            frames = [[0, target_color(target["color"])]]
+        elif duration is not None and set(target) == {"effect", "track"}:
+            track = target["track"]
+            if not isinstance(track, list) or not track:
+                raise ValueError(f"Invalid target track: {name}")
+            frames = []
+            previous = -1
+            for frame in track:
+                if not isinstance(frame, list) or len(frame) != 2:
+                    raise ValueError(f"Invalid target keyframe: {name}")
+                t, color = frame
+                if not finite_number(t) or not previous < t <= duration or (not frames and t != 0):
+                    raise ValueError(f"Invalid target keyframe time: {name}")
+                frames.append([t, target_color(color)])
+                previous = t
+        else:
+            raise ValueError(f"Invalid direct target definition: {name}")
+        result.append((address, frames))
+    return result
+
+
+def address_patches(tracks, elapsed):
+    return ADDRESSES.patches((address, keyframe_color(frames, elapsed)) for address, frames in tracks)
+
+
+def load_profile_scene(name):
     profile = read_json(named_path("profiles", name))
-
-    if not isinstance(profile, dict) or set(profile) != GROUPS:
+    if not isinstance(profile, dict):
+        raise ValueError(f"Invalid profile: {name}")
+    colors = dict(profile)
+    overrides = colors.pop("targets", {}) if "targets" not in GROUPS else {}
+    if set(colors) != GROUPS:
         raise ValueError(f"Invalid profile groups: {name}")
-
-    for group, color in profile.items():
+    for group, color in colors.items():
         if not valid_color(color):
             raise ValueError(f"Invalid color: {name}/{group}")
+    return {group: tuple(color) for group, color in colors.items()}, address_patches(target_tracks(overrides), 0)
 
-    return {
-        group: tuple(color)
-        for group, color in profile.items()
-    }
+
+def load_profile(name):
+    """Retain the historical base-color API; validate overrides as well."""
+    return load_profile_scene(name)[0]
 
 
 def load_sequence(name):
@@ -292,7 +377,7 @@ def load_sequence(name):
     if not isinstance(sequence.get("tracks"), dict) or set(sequence["tracks"]) != GROUPS:
         raise ValueError(f"Invalid sequence groups: {name}")
 
-    final_profile = load_profile(sequence["final_profile"])
+    final_profile, final_patches = load_profile_scene(sequence["final_profile"])
 
     for group, frames in sequence["tracks"].items():
         if not isinstance(frames, list) or not frames or any(not isinstance(f, list) or len(f) != 2 for f in frames) or frames[0][0] != 0:
@@ -319,6 +404,15 @@ def load_sequence(name):
             raise ValueError(
                 f"Final keyframe/profile mismatch: {group}"
             )
+
+    overrides = target_tracks(sequence.get("targets", {}), duration)
+    end_patches = address_patches(overrides, duration)
+    for group in set(end_patches) | set(final_patches):
+        expected = final_patches.get(group, {})
+        actual = end_patches.get(group, {})
+        for index in set(expected) | set(actual):
+            if expected.get(index, final_profile[group]) != actual.get(index, final_profile[group]):
+                raise ValueError(f"Final address target/profile mismatch: {group} LED {index + 1}")
 
     effect_groups = set()
 
@@ -653,6 +747,16 @@ class LightingEngine:
                     raise RuntimeError(
                         f"Unexpected pixel layout: {alias}; expected {expected}, found {actual}"
                     )
+            if "zone_names" in definition and [zone.name for zone in device.zones] != definition["zone_names"]:
+                raise RuntimeError(f"Unexpected SDK zone names: {alias}")
+            if expected is not None and any(
+                address.member["controller"] == alias for address in ADDRESSES.active
+            ):
+                # Whole-controller pixel frames assume SDK zone concatenation.
+                # Compare actual IDs to catch changed or overlapping SDK ordering.
+                flat = [led.id for zone in device.zones for led in zone.leds]
+                if flat != [led.id for led in device.leds] or len(set(flat)) != len(flat):
+                    raise RuntimeError(f"Unexpected SDK LED order: {alias}")
             if not device.leds:
                 raise RuntimeError(f"Controller has no available LEDs: {alias}")
             direct = next((mode for mode in device.modes if mode.name.lower() == "direct"), None)
@@ -721,38 +825,49 @@ class LightingEngine:
             self.last[group] = signature
         self.current[group] = tuple(background)
 
-    def apply_profile(self, name, duration=0):
-        target = load_profile(name)
+    def render_group(self, group, background, patch=None, pixels=None):
+        """Compose a frame before sending any SDK writes; overrides win over effects."""
+        if pixels is None and not patch:
+            self.solid(group, background)
+            return
+        frame = list(pixels) if pixels is not None else [background] * sum(PIXEL_LAYOUTS[group])
+        for index, color in (patch or {}).items():
+            frame[index] = color
+        self.pixels(group, frame, background)
 
-        initial = {
-            group: self.current.get(group, color)
-            for group, color in target.items()
-        }
+    def apply_profile(self, name, duration=0):
+        target, patches = load_profile_scene(name)
+        initial = {group: self.current.get(group, color) for group, color in target.items()}
+        previous = dict(self.last)
 
         if duration > 0:
-
             def frame(elapsed):
+                progress = elapsed / duration
                 for group, color in target.items():
-                    self.solid(
-                        group,
-                        interpolate(
-                            initial[group],
-                            color,
-                            elapsed / duration
-                        )
-                    )
-
+                    background = interpolate(initial[group], color, progress)
+                    patch = patches.get(group)
+                    prior = previous.get(group)
+                    if patch or (prior and prior[0] == "pixels"):
+                        count = sum(PIXEL_LAYOUTS[group])
+                        end = [color] * count
+                        for index, value in (patch or {}).items():
+                            end[index] = value
+                        start = (prior[1] if prior and prior[0] == "pixels"
+                                 else [initial[group]] * count if prior else end)
+                        self.pixels(group, [interpolate(a, b, progress) for a, b in zip(start, end)], background)
+                    else:
+                        self.solid(group, background)
             run_clock(duration, frame)
 
         for group, color in target.items():
-            self.solid(group, color)
+            self.render_group(group, color, patches.get(group))
 
         self.profile = name
-
         log(f"Profile established: {name}")
 
     def play(self, name):
         sequence = load_sequence(name)
+        overrides = target_tracks(sequence.get("targets", {}), sequence["duration"])
 
         effects = {
             effect["group"]: SparkleEffect(
@@ -770,29 +885,12 @@ class LightingEngine:
         self.profile = None
 
         def frame(elapsed):
-
+            patches = address_patches(overrides, elapsed)
             for group, frames in sequence["tracks"].items():
-
-                background = keyframe_color(
-                    frames,
-                    elapsed
-                )
-
+                background = keyframe_color(frames, elapsed)
                 effect = effects.get(group)
-
-                if effect and effect.active(elapsed):
-
-                    self.pixels(
-                        group,
-                        effect.render(
-                            elapsed,
-                            background
-                        ),
-                        background
-                    )
-
-                else:
-                    self.solid(group, background)
+                pixels = effect.render(elapsed, background) if effect and effect.active(elapsed) else None
+                self.render_group(group, background, patches.get(group), pixels)
 
         try:
             run_clock(
@@ -1061,6 +1159,7 @@ def remote_command(command, name=None):
 def validate():
 
     print(f"[PASS] Zone mapping: {len(ZONES)} zones, {len(CONTROLLERS)} controllers")
+    print(f"[PASS] Device addressing: {len(ADDRESSES.active)} active, {len(ADDRESSES.definitions) - len(ADDRESSES.active)} disabled")
 
     for path in sorted(
         (ROOT / "profiles").glob("*.json")
@@ -1119,6 +1218,7 @@ COMMANDS
 
   status             Display engine status
   list               List available sequences
+  addresses          List configured device and pixel addresses (offline)
   play <sequence>    Execute a lighting sequence
   profile <name>     Apply a lighting profile
   validate           Validate configuration files
@@ -1205,6 +1305,12 @@ def main():
 
     if command == "validate":
         validate()
+        return 0
+
+    if command == "addresses":
+        for name, address in sorted(ADDRESSES.addresses.items()):
+            state = "active" if address.enabled else "disabled"
+            print(f"{name:45} {state:8} {address.device}")
         return 0
 
     if command == "list":

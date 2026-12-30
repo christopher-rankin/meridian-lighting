@@ -69,6 +69,7 @@ class MappingTests(unittest.TestCase):
     def setUp(self):
         engine.configure(ROOT / "config/engine.example.json")
         self.config = copy.deepcopy(engine.CONFIG)
+        self.config.pop("devices", None)
         self.config["controllers"] = {
             "a": {"selector": {"name": "A"}, "zone_lengths": [3, 2, 0]},
             "b": {"selector": {"name": "B"}, "zone_lengths": [2]},
@@ -202,6 +203,7 @@ class MappingTests(unittest.TestCase):
         config = copy.deepcopy(engine.CONFIG)
         config.pop("controllers")
         config.pop("zones")
+        config.pop("devices", None)
         config["hardware"] = {
             "wraith": [{"name": "AMD Wraith Prism"}],
             "outer_memory": [{"name": "ENE DRAM", "address": "0x71"}, {"name": "ENE DRAM", "address": "0x72"}],
