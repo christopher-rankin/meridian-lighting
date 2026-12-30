@@ -34,8 +34,8 @@ class EngineTests(unittest.TestCase):
             lambda c: c.update(fps=0),
             lambda c: c.update(fps=float("nan")),
             lambda c: c["sdk"].update(port=65536),
-            lambda c: c["hardware"].update(wraith=[]),
-            lambda c: c["pixel_layouts"].update(ambient=[30, 0]),
+            lambda c: c["zones"]["wraith"].update(members=[]),
+            lambda c: c["controllers"]["aura-terminal"].update(zone_lengths=[30, -1]),
             lambda c: c["schedule"].update(day_start="25:00"),
             lambda c: c["schedule"].update(day_start="23:00"),
             lambda c: c["schedule"]["boot"].update(day={"sequence": "blue-horizon", "profile": "day"}),
@@ -118,6 +118,7 @@ class EngineTests(unittest.TestCase):
                 self.leds = [None] * sum(zone_lengths)
                 self.color = None
                 self.mode = None
+                self.modes = [SimpleNamespace(name="Direct", color_mode=engine.ModeColors.PER_LED)]
                 self.pixel_updates = 0
             def set_mode(self, mode):
                 self.mode = mode
@@ -127,9 +128,8 @@ class EngineTests(unittest.TestCase):
                 self.pixel_updates += 1
 
         devices = []
-        for group, selectors in engine.CONFIG["hardware"].items():
-            for selector in selectors:
-                devices.append(Device(len(devices), selector, engine.CONFIG["pixel_layouts"].get(group, [5])))
+        for definition in engine.CONTROLLERS.values():
+            devices.append(Device(len(devices), definition["selector"], definition.get("zone_lengths", [5])))
 
         sdk = SimpleNamespace(devices=list(reversed(devices)), disconnect=lambda: None)
 
@@ -177,7 +177,8 @@ class EngineTests(unittest.TestCase):
             self.skipTest("Unix sockets are unavailable in this restricted environment")
         class FakeEngine:
             profile = None
-            devices = {"ambient": [object()]}
+            controllers = {"ambient": object()}
+            targets = {"ambient": [object()]}
             def apply_profile(self, name, duration=0):
                 self.profile = name
             def play(self, name):

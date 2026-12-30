@@ -1,77 +1,95 @@
 {
+  // JSON5: comments and trailing commas are allowed.
+  // Sanitized reference map based on Keystone's existing five logical zones.
+  // Copy to config/engine.json; replace serial placeholders and verify inventory.
   "system": "example-host",
   "sdk": {
     "host": "127.0.0.1",
     "port": 6742
   },
   "fps": 30,
-  "hardware": {
-    "wraith": [
-      {
-        "name": "AMD Wraith Prism"
-      }
-    ],
-    "outer_memory": [
-      {
-        "name": "ENE DRAM",
-        "address": "0x71"
-      },
-      {
-        "name": "ENE DRAM",
-        "address": "0x72"
-      }
-    ],
-    "inner_memory": [
-      {
-        "name": "ENE DRAM",
-        "address": "0x73"
-      },
-      {
-        "name": "ENE DRAM",
-        "address": "0x70"
-      }
-    ],
-    "ambient": [
-      {
+
+  // Each alias is a unique physical OpenRGB controller. Select by its exact
+  // name, plus serial or SMBus address where necessary to distinguish devices.
+  // zone_lengths is optional for whole-controller direct lighting. For precise
+  // SDK zone/LED targeting or sparkle, give ALL SDK zone sizes in SDK order.
+  // Zero is allowed for an unused empty SDK zone; it cannot be targeted.
+  "controllers": {
+    "cpu-cooler": {
+      "selector": { "name": "AMD Wraith Prism" }
+    },
+    "dimm-71": {
+      "selector": { "name": "ENE DRAM", "address": "0x71" }
+    },
+    "dimm-72": {
+      "selector": { "name": "ENE DRAM", "address": "0x72" }
+    },
+    "dimm-73": {
+      "selector": { "name": "ENE DRAM", "address": "0x73" }
+    },
+    "dimm-70": {
+      "selector": { "name": "ENE DRAM", "address": "0x70" }
+    },
+    "aura-terminal": {
+      "selector": {
         "name": "ASUS ROG AURA Terminal",
         "serial": "YOUR_TERMINAL_SERIAL"
-      }
-    ],
-    "motherboard": [
-      {
+      },
+      // Existing configured SDK lengths, not verified physical strip counts.
+      "zone_lengths": [30, 30, 30, 30, 30]
+    },
+    "mainboard": {
+      "selector": {
         "name": "ASUS TUF GAMING X570-PLUS (WI-FI)",
         "serial": "YOUR_MOTHERBOARD_SERIAL"
       }
-    ]
+    }
   },
-  "pixel_layouts": {
-    "ambient": [
-      30,
-      30,
-      30,
-      30,
-      30
-    ]
+
+  // A logical zone is a nonempty collection of lights with a required effect.
+  // 'direct' is the supported baseline: apply the configured profile color
+  // or sequence keyframes. Sequences can layer a timed sparkle over it.
+  // Every controller must be assigned and no LED may be assigned twice.
+  // Whole device: { "controller": "aura-terminal" }
+  // One SDK zone: { "controller": "aura-terminal", "zone": 0 }
+  // Selected LEDs: { "controller": "aura-terminal", "zone": 0, "leds": [0, 1] }
+  // Zone and LED indices are zero-based; LED indices are relative to SDK zone.
+  // These alternatives are examples, not simultaneous assignments.
+  // Keep at least one logical zone. When changing the zone names, also update
+  // each profile's colors and each sequence's tracks/effects to match.
+  "zones": {
+    "wraith": {
+      "effect": "direct",
+      "members": [{ "controller": "cpu-cooler" }]
+    },
+    "outer_memory": {
+      "effect": "direct",
+      "members": [{ "controller": "dimm-71" }, { "controller": "dimm-72" }]
+    },
+    "inner_memory": {
+      "effect": "direct",
+      "members": [{ "controller": "dimm-73" }, { "controller": "dimm-70" }]
+    },
+    "ambient": {
+      "effect": "direct",
+      "members": [{ "controller": "aura-terminal" }]
+    },
+    "motherboard": {
+      "effect": "direct",
+      "members": [{ "controller": "mainboard" }]
+    }
   },
+
   "schedule": {
     "day_start": "08:00",
     "night_start": "22:00",
     "boot": {
-      "day": {
-        "sequence": "blue-horizon"
-      },
-      "night-watch": {
-        "profile": "night-watch"
-      }
+      "day": { "sequence": "blue-horizon" },
+      "night-watch": { "profile": "night-watch" }
     },
     "transitions": {
-      "day": {
-        "profile": "day",
-        "fade": 2.5
-      },
-      "night-watch": {
-        "sequence": "dark-horizon"
-      }
+      "day": { "profile": "day", "fade": 2.5 },
+      "night-watch": { "sequence": "dark-horizon" }
     }
   }
 }
