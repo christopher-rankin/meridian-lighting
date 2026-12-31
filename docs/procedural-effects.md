@@ -250,6 +250,83 @@ channels, not pending physical strip or DIMM names. Their physical visibility
 and refresh rate still require on-device verification. Copy the matching
 profiles with the sequences; see the [examples guide](../examples/README.md).
 
+### Multi-stage energy trails
+
+A Melt can optionally specify an arbitrary nonempty `trail` array. The first
+stage defines the initial leading-edge color, intermediate stages define a
+series of decaying energy states, and the last stage supplies the exact final
+settled color. Without a trail, the existing two-color cosine decay is
+unchanged.
+
+```json5
+"trail": [
+  {"color": "#D2FFA0", "pixels": 1},
+  {"color": "#24C841", "pixels": 3, "hold": 2, "transition": "smooth"},
+  {"color": "#004112", "pixels": 7, "transition": "smooth"}
+]
+```
+
+This holds the bright leading color for one arrival interval, transitions to
+the intermediate green across three intervals, holds that green for two more
+intervals, and transitions to the final dark green across seven intervals.
+The final color remains after the last stage if the effect is persistent.
+
+| Stage field | Meaning |
+| --- | --- |
+| `color` | Required RGB triplet or hex color at the end of the stage. |
+| `pixels` | Positive integer arrival-width, including a transition for all stages after the first. |
+| `seconds` | Positive finite duration in seconds, alternative to pixels. |
+| `hold` | Optional additional hold at the stage's target color, in the same units as its width. Nonnegative; integer for pixel trails. Default 0. |
+| `transition` | `linear`, `smooth` (cosine ease, default after first), `exponential` (normalized fast initial change), or `immediate` (jump at start of stage, then hold). First stage always holds, with immediate as its only valid transition. |
+
+All stages within one trail use the same unit; each device can use a
+different unit. The following timed trail is an alternative:
+
+```json5
+"trail": [
+  {"color": "#FFD05A", "seconds": 0.15},
+  {"color": "#FF7518", "seconds": 0.45, "hold": 0.55, "transition": "smooth"},
+  {"color": "#B52100", "seconds": 0.85, "transition": "exponential"}
+]
+```
+
+**Pixel mode:** Widths measure subsequent individual arrivals on the same
+device, rather than absolute physical distance or SDK updates. A continuous
+arrival rank is interpolated between the precomputed arrival times, so
+random rates and frame skipping do not change the planned decay. Parallel
+devices maintain separate ranks. Multiple fronts on one device share its
+rank; a pixel receives the color program only on its first arrival.
+After the device's last arrival, virtual arrival progress continues for the
+reserved `settle` time, enough for the final reached pixel to finish the
+entire trail. This avoids frozen partially cooled pixels when fronts collide
+or reach the end of a strip.
+
+**Time mode:** Each new pixel follows the timeline of stage widths and holds
+independently from its first arrival. The reserved settling budget is the
+greater of the configured `settle` and the sum of the stage durations and
+holds. The renderer shortens the propagation window instead of extending
+the overall effect. A trail that cannot fit within the effect and device
+delays is rejected. In either mode, the configured sequence duration
+takes priority over frame pacing; missed frames are not replayed.
+
+The global trail supplies default edge and final colors, so `color` and
+`edge_color` are optional when it is present. If explicitly specified
+alongside an explicit trail, their values must match its first and last
+colors. A device can replace the entire trail with its own list (and use
+either time or pixel units), or override the endpoints of an inherited trail
+using its existing color fields; intermediate stages remain unchanged.
+A one-stage trail is a constant color and cannot have different endpoints.
+Leading-edge variation applies only to the initial stage of multi-stage
+trails; intermediate and final colors are exact. A holding effect still
+requires full intensity and a matching composed final profile. Temporary
+effects reveal the underlying layers at their configured end.
+
+All five themed demonstrations now use energy trails. Assimilation and
+Reclamation demonstrate pixel-based stages; Lava, Liquid Gold and Glaciation
+demonstrate timed stages, including different transition curves.
+Glaciation also replaces one device's timed trail with a pixel-based
+trail. Existing legacy Melt samples are unchanged.
+
 ## Composition and validation
 
 From lowest to highest precedence:

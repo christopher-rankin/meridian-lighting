@@ -88,7 +88,24 @@
           "randomness": 0.85,
           "leading_color": "#FFFFFF",
           "trailing_color": "#528CB4",
-          "settle_duration": 3
+          "settle_duration": 3,
+          "trail": [
+            {
+              "color": "#FFFFFF",
+              "pixels": 1
+            },
+            {
+              "color": "#A5E9FF",
+              "pixels": 2,
+              "hold": 2,
+              "transition": "linear"
+            },
+            {
+              "color": "#528CB4",
+              "pixels": 4,
+              "transition": "smooth"
+            }
+          ]
         },
         {
           "address": "aura01.argb",
@@ -98,6 +115,23 @@
           ],
           "speed": 1.2,
           "randomness": 0.45
+        }
+      ],
+      "trail": [
+        {
+          "color": "#B8F4FF",
+          "seconds": 0.15
+        },
+        {
+          "color": "#64B5F6",
+          "seconds": 0.45,
+          "hold": 0.55,
+          "transition": "smooth"
+        },
+        {
+          "color": "#3159AA",
+          "seconds": 0.85,
+          "transition": "linear"
         }
       ]
     }

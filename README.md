@@ -454,7 +454,7 @@ For a reverse starfield, use the same effect type with `"color": [0, 0, 0]` and 
 The sequence `effects` array also supports center-out, ends-in, chase, orbit,
 breathing, gradient, wave, scanner, propagation, pulse and **melt**. Effects
 can target sized logical zones or ordered lists of named devices/pixels.
-Melt supports one or more origins per device, sequential, parallel or staggered propagation, per-device speeds and palettes, and collision-safe fronts that settle from leading-edge to trailing color. It can hold the result into a matching final profile.
+Melt supports one or more origins per device, sequential, parallel or staggered propagation, per-device speeds and palettes, and collision-safe fronts that settle from leading-edge to trailing color. Optional multi-stage energy trails add pixel- or time-based decay, intermediate holds and configurable transition curves. It can hold the result into a matching final profile.
 
 See the [procedural effects reference](docs/procedural-effects.md) for all
 parameters, precedence, and sample configurations in

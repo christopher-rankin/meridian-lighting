@@ -56,6 +56,23 @@
           "speed": 0.78,
           "randomness": 0.85
         }
+      ],
+      "trail": [
+        {
+          "color": "#58E82A",
+          "pixels": 1
+        },
+        {
+          "color": "#24C841",
+          "pixels": 3,
+          "hold": 2,
+          "transition": "smooth"
+        },
+        {
+          "color": "#004D05",
+          "pixels": 5,
+          "transition": "smooth"
+        }
       ]
     }
   ]

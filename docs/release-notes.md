@@ -10,6 +10,7 @@
   arrivals by at least one configured frame when the travel budget allows,
   while preserving the requested sequence duration if frames are skipped.
 - Add multi-origin Melt with sequential, parallel and staggered device timing, relative speed, per-device palettes and settling, and collision-safe fronts. Include five themed demos for both the effect-library and Keystone SDK example sets.
+- Add arbitrary multi-stage energy trails to Melt, with pixel-arrival or time-based decay, hold widths, four transition curves, and per-device overrides. Preserve the fixed deadline and exact final profile; update all five themed demos.
 - Add a standalone effect-library example set and optional Keystone SDK demo.
 - Preserve legacy sparkle, direct targets, existing sequences, configuration
   and schedule behavior. No physical mapping or production deployment changes.

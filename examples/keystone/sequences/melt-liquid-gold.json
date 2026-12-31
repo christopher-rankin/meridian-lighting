@@ -97,6 +97,23 @@
           "randomness": 0.45,
           "delay": 0.4
         }
+      ],
+      "trail": [
+        {
+          "color": "#FFF0A4",
+          "seconds": 0.15
+        },
+        {
+          "color": "#E9B940",
+          "seconds": 0.45,
+          "hold": 0.55,
+          "transition": "immediate"
+        },
+        {
+          "color": "#A86A0B",
+          "seconds": 0.85,
+          "transition": "smooth"
+        }
       ]
     }
   ]

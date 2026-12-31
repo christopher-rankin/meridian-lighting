@@ -3,6 +3,8 @@
 Effects emit ordered (group, index, RGB, opacity) samples. They never write to
 the SDK, mutate the address map, or depend on previously rendered frames.
 """
+from bisect import bisect_right
+from dataclasses import dataclass
 import heapq
 import math
 import random
@@ -26,7 +28,7 @@ OPTIONS = {
     "wave": {"cycles", "wavelength", "minimum", "reverse", "end_color"},
     "pulse": {"cycles", "duty_cycle"},
     "melt": {"start_pixel", "edge_color", "settle", "randomness", "variation",
-             "seed", "hold", "closed", "entry_pixels", "propagation", "devices"},
+             "seed", "hold", "closed", "entry_pixels", "propagation", "devices", "trail"},
 }
 
 
@@ -62,6 +64,115 @@ def smooth(x):
 
 def mix(a, b, amount):
     return tuple(round(x + (y-x) * clamp(amount)) for x, y in zip(a, b))
+
+
+@dataclass(frozen=True)
+class EnergyTrail:
+    """A per-pixel, ordered color program in seconds or device arrival units."""
+    unit: str
+    stages: tuple
+
+    @property
+    def first(self):
+        return self.stages[0][0]
+
+    @property
+    def last(self):
+        return self.stages[-1][0]
+
+    @property
+    def total(self):
+        return sum(width + hold for _, width, hold, _ in self.stages)
+
+    def with_colors(self, first, last):
+        if len(self.stages) == 1 and first != last:
+            raise ValueError("A one-stage Melt trail cannot have different endpoint colors")
+        stages = list(self.stages)
+        stages[0] = (first, *stages[0][1:])
+        stages[-1] = (last, *stages[-1][1:])
+        return EnergyTrail(self.unit, tuple(stages))
+
+    def sample(self, progress, edge):
+        # Variation is applied only to the initial state; subsequent stages
+        # always converge to their exact configured color.
+        previous = edge
+        for i, (target, width, hold, curve) in enumerate(self.stages):
+            if i == 0:
+                target = edge if len(self.stages) > 1 else self.last
+                if progress < width + hold:
+                    return target
+            else:
+                if progress < width:
+                    t = clamp(progress / width)
+                    if curve == "smooth":
+                        t = smooth(t)
+                    elif curve == "exponential":
+                        t = -math.expm1(-5*t) / -math.expm1(-5)
+                    elif curve == "immediate":
+                        t = 1
+                    return mix(previous, target, t)
+                if progress < width + hold:
+                    return target
+            progress -= width + hold
+            previous = target
+        return self.last
+
+
+def parse_trail(raw):
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("Melt trail must be a nonempty list of stages")
+    stages, unit = [], None
+    for i, stage in enumerate(raw):
+        if not isinstance(stage, dict) or set(stage) - {"color", "pixels", "seconds", "hold", "transition"}:
+            raise ValueError("Invalid Melt trail stage fields")
+        units = set(stage) & {"pixels", "seconds"}
+        if len(units) != 1:
+            raise ValueError("Each Melt trail stage requires exactly one of pixels or seconds")
+        stage_unit = units.pop()
+        if unit is not None and stage_unit != unit:
+            raise ValueError("Melt trail cannot mix pixels and seconds")
+        unit = stage_unit
+        width = number(stage[unit], "Melt trail stage width", positive=True)
+        hold = number(stage.get("hold", 0), "Melt trail stage hold", 0)
+        if unit == "pixels" and (type(stage[unit]) is not int or type(stage.get("hold", 0)) is not int):
+            raise ValueError("Melt trail pixel widths and holds must be integers")
+        curve = stage.get("transition", "immediate" if i == 0 else "smooth")
+        if curve not in ("linear", "smooth", "exponential", "immediate"):
+            raise ValueError("Invalid Melt trail transition")
+        if i == 0 and curve != "immediate":
+            raise ValueError("The initial Melt trail stage is a hold, not a transition")
+        stages.append((color(stage.get("color")), width, hold, curve))
+    trail = EnergyTrail(unit, tuple(stages))
+    if not math.isfinite(trail.total):
+        raise ValueError("Melt trail total exceeds supported numeric range")
+    return trail
+
+
+def trail_endpoints(trail, config):
+    for key, expected in (("edge_color", trail.first), ("color", trail.last)):
+        if key in config and color(config[key]) != expected:
+            raise ValueError(f"Melt {key} must match the explicit trail endpoint")
+
+
+def trail_settle(trail, settle):
+    return max(settle, trail.total) if trail and trail.unit == "seconds" else settle
+
+
+@dataclass(frozen=True)
+class ArrivalClock:
+    """Continuous per-device arrival rank, with a virtual tail after coverage."""
+    times: tuple
+    tail_width: float
+    settle: float
+
+    def progress(self, local):
+        rank = bisect_right(self.times, local) - 1
+        if rank < 0:
+            return 0
+        if rank == len(self.times)-1:
+            return rank + self.tail_width * clamp((local-self.times[-1])/self.settle)
+        interval = self.times[rank+1] - self.times[rank]
+        return rank + (local-self.times[rank])/interval
 
 
 def resolve_targets(config, layouts, book):
@@ -173,7 +284,7 @@ def device_settings(raw):
             result[canonical] = result.pop(alias)
     unknown = set(result) - {"address", "start_pixel", "start_pixels", "closed_loop",
                              "delay", "speed", "randomness", "variation", "seed",
-                             "color", "edge_color", "settle", "intensity"}
+                             "color", "edge_color", "settle", "intensity", "trail"}
     if unknown:
         raise ValueError(f"Unknown Melt device fields: {', '.join(sorted(unknown))}")
     return result
@@ -194,7 +305,10 @@ class ProceduralEffect:
         self.duration = number(config.get("duration"), "effect duration", positive=True)
         if self.start + self.duration > duration:
             raise ValueError("Effect exceeds sequence duration")
-        self.color = color(config.get("color"))
+        self.default_trail = parse_trail(config["trail"]) if self.kind == "melt" and "trail" in config else None
+        if self.default_trail:
+            trail_endpoints(self.default_trail, config)
+        self.color = self.default_trail.last if self.default_trail else color(config.get("color"))
         self.intensity = number(config.get("intensity", 1), "effect intensity", 0, 1)
         structured = self.kind == "melt" and "devices" in config
         if structured:
@@ -239,6 +353,24 @@ class ProceduralEffect:
                 self.trail_colors = [self.color] * self.count
                 self.settle_times = [self.settle] * self.count
                 self.opacities = [self.intensity] * self.count
+                self.energy_trails = [self.default_trail] * self.count
+            self._bind_trail_clocks(devices)
+
+    def _bind_trail_clocks(self, devices):
+        self.trail_clocks = [None] * self.count
+        self.trail_ranks = [0] * self.count
+        offset = 0
+        for device in devices:
+            count = len(device.keys)
+            trail = self.energy_trails[offset]
+            if trail and trail.unit == "pixels":
+                indices = sorted(range(offset, offset+count), key=self.arrivals.__getitem__)
+                clock = ArrivalClock(tuple(self.arrivals[i] for i in indices),
+                                     trail.total, self.settle_times[offset])
+                for rank, i in enumerate(indices):
+                    self.trail_clocks[i] = clock
+                    self.trail_ranks[i] = rank
+            offset += count
 
     def _prepare_melt(self, config, devices, book, fps):
         if not devices or any(d.pixel is not None or book.definitions[d.device]["type"] != "argb" for d in devices):
@@ -251,8 +383,10 @@ class ProceduralEffect:
             raise ValueError("Melt hold must be boolean")
         if self.hold and self.intensity != 1:
             raise ValueError("Holding Melt requires intensity 1 for an exact final color")
-        self.edge_color = color(config["edge_color"]) if "edge_color" in config else self.color
-        self.settle = number(config.get("settle", self.duration / 4), "melt settle", positive=True)
+        self.edge_color = self.default_trail.first if self.default_trail else (
+            color(config["edge_color"]) if "edge_color" in config else self.color)
+        self.settle = trail_settle(self.default_trail,
+                                   number(config.get("settle", self.duration / 4), "melt settle", positive=True))
         if self.settle >= self.duration:
             raise ValueError("Melt settle must be less than duration")
         randomness = number(config.get("randomness", 0.5), "melt randomness", 0, 1)
@@ -310,12 +444,14 @@ class ProceduralEffect:
         default_settle = number(config.get("settle", self.duration / 4), "melt settle", positive=True)
         default_randomness = number(config.get("randomness", 0.5), "melt randomness", 0, 1)
         default_variation = number(config.get("variation", 0), "melt variation", 0, 1)
-        default_edge = color(config["edge_color"]) if "edge_color" in config else self.color
+        default_edge = self.default_trail.first if self.default_trail else (
+            color(config["edge_color"]) if "edge_color" in config else self.color)
         seed = config.get("seed", 0)
         if type(seed) is not int:
             raise ValueError("Melt seed must be an integer")
         plans = []
         self.edge_colors, self.trail_colors, self.settle_times, self.opacities = [], [], [], []
+        self.energy_trails = []
         for ordinal, (device, item) in enumerate(zip(devices, settings)):
             n = len(device.keys)
             if "start_pixel" in item and "start_pixels" in item:
@@ -342,7 +478,10 @@ class ProceduralEffect:
             if mode == "parallel" and delay:
                 raise ValueError("Use staggered propagation for delayed parallel devices")
             speed = number(item.get("speed", 1), "melt device speed", positive=True)
-            settle = number(item.get("settle", default_settle), "melt device settle", positive=True)
+            energy = parse_trail(item["trail"]) if "trail" in item else self.default_trail
+            if "trail" in item:
+                trail_endpoints(energy, item)
+            settle = trail_settle(energy, number(item.get("settle", default_settle), "melt device settle", positive=True))
             if delay + settle >= self.duration:
                 raise ValueError("Melt device delay and settle must leave travel time")
             randomness = number(item.get("randomness", default_randomness), "melt device randomness", 0, 1)
@@ -357,6 +496,13 @@ class ProceduralEffect:
             trail = color(item["color"]) if "color" in item else self.color
             edge = color(item["edge_color"]) if "edge_color" in item else (
                 trail if "color" in item and "edge_color" not in config else default_edge)
+            if energy:
+                if "trail" in item:
+                    edge, trail = energy.first, energy.last
+                else:
+                    edge = color(item["edge_color"]) if "edge_color" in item else energy.first
+                    trail = color(item["color"]) if "color" in item else energy.last
+                    energy = energy.with_colors(edge, trail)
             times = distances(n, entries, closed, rng, randomness)
             priority = [entries.index(i) if i in entries else len(entries) + i for i in range(n)]
             # First arrival wins: multi-source shortest paths never re-enter a pixel.
@@ -379,6 +525,7 @@ class ProceduralEffect:
                 self.trail_colors.append(trail)
                 self.settle_times.append(settle)
                 self.opacities.append(opacity)
+                self.energy_trails.append(energy)
 
         self.arrivals = []
         self.frame_spacing_limited = False
@@ -433,6 +580,12 @@ class ProceduralEffect:
                     rgb = self.trail_colors[index]
                 elif age < 0:
                     continue
+                elif self.energy_trails[index]:
+                    trail = self.energy_trails[index]
+                    clock = self.trail_clocks[index]
+                    progress = (max(0, clock.progress(local)-self.trail_ranks[index])
+                                if clock else age)
+                    rgb = trail.sample(progress, self.edge_colors[index])
                 else:
                     rgb = mix(self.edge_colors[index], self.trail_colors[index],
                               smooth(age / self.settle_times[index]))

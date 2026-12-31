@@ -86,3 +86,7 @@ profile. No demo is scheduled automatically. See the
 for timing, per-device parameters and persistence. The Keystone samples use
 the known SDK ring and Aura 00/01 addresses; a connected physical strip on
 either channel is not assumed.
+
+All five themed demos now include multi-stage energy trails. Glaciation mixes
+time and pixel-based trails on separate devices; Lava demonstrates timed
+exponential cooling, and Reclamation uses a pixel-width decay.
