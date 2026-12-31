@@ -465,6 +465,10 @@ def load_sequence(name):
             raise ValueError("Invalid sparkle limit")
 
     validate_melt_isolation(procedural, effect_groups, end_patches)
+    # An explicitly extended flash may continue beyond the authored sequence.
+    # All original keyframes still use their declared timing and hold afterward.
+    duration = max([duration] + [effect.end for effect in procedural])
+    sequence["duration"] = duration
 
     # A holding Melt may intentionally supply the final color rather than the
     # base keyframe. Compare the actual composed terminal frame to the profile.
@@ -499,11 +503,11 @@ def validate_melt_isolation(effects, sparkle_groups, patches):
     for effect in effects:
         if not effect.isolate:
             continue
-        reserved = set(effect.locations)
+        reserved = set(effect.active_locations)
         if any(group in sparkle_groups or index in patches.get(group, {})
                for group, index in reserved):
             raise ValueError("Isolated Melt overlaps a sparkle or direct target")
-        if any(other is not effect and reserved.intersection(other.locations)
+        if any(other is not effect and reserved.intersection(other.active_locations)
                for other in effects):
             raise ValueError("Isolated Melt overlaps another procedural effect")
 
@@ -511,12 +515,12 @@ def validate_melt_isolation(effects, sparkle_groups, patches):
 def procedural_frames(effects, elapsed, backgrounds, frames, *, initial=None):
     """Compose overlays; isolated Melt uses the sequence's time-zero base."""
     for effect in effects:
-        if effect.isolate and (effect.hold or elapsed < effect.start + effect.duration):
+        if effect.isolate and (effect.hold or elapsed < effect.end):
             if initial is None:
                 raise ValueError("Isolated Melt requires initial zone colors")
             # Also reserve pixels before the effect's start, including delayed
             # devices. No zone flash can pre-illuminate a future Melt target.
-            for group, index in effect.locations:
+            for group, index in effect.active_locations:
                 if group not in frames:
                     frames[group] = [backgrounds[group]] * sum(PIXEL_LAYOUTS[group])
                 frames[group][index] = initial[group]

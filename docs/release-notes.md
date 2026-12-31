@@ -15,6 +15,7 @@
   and reject conflicting pixel layers. Preserve legacy composition and
   arrival/trail timing. Add a non-destructive eight-second Keystone
   staging scene helper and full-frame regression tests.
+- Add routed Melt boundaries, pixel/coverage/settled handoff triggers, independent roots, branches and collision-safe convergence. Add configurable half-second completion flash with within-duration/extension timing, standalone demos and Keystone staging variants.
 - Add a standalone effect-library example set and optional Keystone SDK demo.
 - Preserve legacy sparkle, direct targets, existing sequences, configuration
   and schedule behavior. No physical mapping or production deployment changes.

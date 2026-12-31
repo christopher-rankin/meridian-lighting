@@ -28,7 +28,7 @@ OPTIONS = {
     "wave": {"cycles", "wavelength", "minimum", "reverse", "end_color"},
     "pulse": {"cycles", "duty_cycle"},
     "melt": {"start_pixel", "edge_color", "settle", "randomness", "variation",
-             "seed", "hold", "closed", "entry_pixels", "propagation", "devices", "trail", "isolate"},
+             "seed", "hold", "closed", "entry_pixels", "propagation", "devices", "trail", "isolate", "completion_flash"},
 }
 
 
@@ -64,6 +64,72 @@ def smooth(x):
 
 def mix(a, b, amount):
     return tuple(round(x + (y-x) * clamp(amount)) for x, y in zip(a, b))
+
+
+@dataclass(frozen=True)
+class CompletionFlash:
+    """A synchronized pulse from the settled color and back."""
+    enabled: bool
+    color: tuple | None
+    rise: float
+    hold: float
+    fall: float
+    transition: str
+    repetitions: int
+    timing: str
+
+    @property
+    def cycle(self):
+        return self.rise + self.hold + self.fall
+
+    @property
+    def duration(self):
+        return self.cycle * self.repetitions if self.enabled else 0
+
+    def amount(self, elapsed):
+        if not self.enabled or elapsed < 0 or elapsed >= self.duration:
+            return 0
+        phase = elapsed % self.cycle
+        if phase < self.rise:
+            t = phase / self.rise
+        elif phase < self.rise + self.hold:
+            return 1
+        else:
+            t = 1 - (phase - self.rise - self.hold) / self.fall
+        if self.transition == "smooth":
+            return smooth(t)
+        if self.transition == "exponential":
+            return -math.expm1(-5 * clamp(t)) / -math.expm1(-5)
+        if self.transition == "immediate":
+            return float(t > 0)
+        return clamp(t)
+
+
+def parse_flash(raw):
+    if not isinstance(raw, dict) or set(raw) - {
+            "enabled", "color", "rise", "hold", "fall", "transition",
+            "repetitions", "timing"}:
+        raise ValueError("Invalid Melt completion_flash fields")
+    enabled = raw.get("enabled", False)
+    repetitions = raw.get("repetitions", 1)
+    transition = raw.get("transition", "smooth")
+    timing = raw.get("timing", "within_duration")
+    if (type(enabled) is not bool or type(repetitions) is not int or repetitions <= 0
+            or transition not in ("linear", "smooth", "exponential", "immediate")
+            or timing not in ("within_duration", "extend_duration")):
+        raise ValueError("Invalid Melt completion_flash settings")
+    flash = CompletionFlash(enabled, color(raw["color"]) if "color" in raw else None,
+                            number(raw.get("rise", 0.1), "flash rise", positive=True),
+                            number(raw.get("hold", 0.1), "flash hold", 0),
+                            number(raw.get("fall", 0.3), "flash fall", positive=True),
+                            transition, repetitions, timing)
+    try:
+        valid = math.isfinite(flash.cycle * repetitions)
+    except OverflowError:
+        valid = False
+    if not valid:
+        raise ValueError("Melt completion_flash duration exceeds supported range")
+    return flash
 
 
 @dataclass(frozen=True)
@@ -284,7 +350,8 @@ def device_settings(raw):
             result[canonical] = result.pop(alias)
     unknown = set(result) - {"address", "start_pixel", "start_pixels", "closed_loop",
                              "delay", "speed", "randomness", "variation", "seed",
-                             "color", "edge_color", "settle", "intensity", "trail"}
+                             "color", "edge_color", "settle", "intensity", "trail",
+                             "spread", "spread_to", "handoff", "root"}
     if unknown:
         raise ValueError(f"Unknown Melt device fields: {', '.join(sorted(unknown))}")
     return result
@@ -305,6 +372,17 @@ class ProceduralEffect:
         self.duration = number(config.get("duration"), "effect duration", positive=True)
         if self.start + self.duration > duration:
             raise ValueError("Effect exceeds sequence duration")
+        self.end = self.start + self.duration
+        self.flash = parse_flash(config.get("completion_flash", {})) if self.kind == "melt" else None
+        if self.flash and self.flash.enabled:
+            if self.flash.timing == "within_duration":
+                self.duration -= self.flash.duration
+                if self.duration <= 0:
+                    raise ValueError("Melt completion_flash must leave propagation time")
+            else:
+                self.end += self.flash.duration
+                if not math.isfinite(self.end):
+                    raise ValueError("Melt completion_flash end exceeds supported range")
         self.default_trail = parse_trail(config["trail"]) if self.kind == "melt" and "trail" in config else None
         if self.default_trail:
             trail_endpoints(self.default_trail, config)
@@ -351,13 +429,17 @@ class ProceduralEffect:
                 self._prepare_multi_melt(config, devices, settings, book, fps)
             else:
                 if config.get("propagation", "sequential") != "sequential":
-                    raise ValueError("Parallel/staggered Melt requires the devices list")
+                    raise ValueError("Parallel/staggered/routed Melt requires the devices list")
                 self._prepare_melt(config, devices, book, fps)
                 self.trail_colors = [self.color] * self.count
                 self.settle_times = [self.settle] * self.count
                 self.opacities = [self.intensity] * self.count
                 self.energy_trails = [self.default_trail] * self.count
+                self.flash_colors = [self.edge_color] * self.count
             self._bind_trail_clocks(devices)
+        self.active_locations = (tuple(location for location, arrival in zip(self.locations, self.arrivals)
+                                       if math.isfinite(arrival))
+                                 if self.kind == "melt" else tuple(self.locations))
 
     def _bind_trail_clocks(self, devices):
         self.trail_clocks = [None] * self.count
@@ -366,7 +448,7 @@ class ProceduralEffect:
         for device in devices:
             count = len(device.keys)
             trail = self.energy_trails[offset]
-            if trail and trail.unit == "pixels":
+            if trail and trail.unit == "pixels" and math.isfinite(self.arrivals[offset]):
                 indices = sorted(range(offset, offset+count), key=self.arrivals.__getitem__)
                 clock = ArrivalClock(tuple(self.arrivals[i] for i in indices),
                                      trail.total, self.settle_times[offset])
@@ -437,8 +519,11 @@ class ProceduralEffect:
 
     def _prepare_multi_melt(self, config, devices, settings, book, fps):
         mode = config.get("propagation", "sequential")
-        if mode not in ("sequential", "parallel", "staggered"):
-            raise ValueError("Melt propagation must be sequential, parallel or staggered")
+        if mode not in ("sequential", "parallel", "staggered", "routed"):
+            raise ValueError("Melt propagation must be sequential, parallel, staggered or routed")
+        if mode != "routed" and any(set(item) & {"spread", "spread_to", "handoff", "root"}
+                                    for item in settings):
+            raise ValueError("Device handoffs require routed Melt propagation")
         if any(d.pixel is not None or book.definitions[d.device]["type"] != "argb" for d in devices):
             raise ValueError("Melt targets must be ordered whole ARGB device addresses")
         self.hold = config.get("hold", False)
@@ -455,6 +540,7 @@ class ProceduralEffect:
         plans = []
         self.edge_colors, self.trail_colors, self.settle_times, self.opacities = [], [], [], []
         self.energy_trails = []
+        self.flash_colors = []
         for ordinal, (device, item) in enumerate(zip(devices, settings)):
             n = len(device.keys)
             if "start_pixel" in item and "start_pixels" in item:
@@ -526,13 +612,16 @@ class ProceduralEffect:
                 self.edge_colors.append(edge if i in entries else
                                         tuple(round(max(0, min(255, v*factor))) for v in edge))
                 self.trail_colors.append(trail)
+                self.flash_colors.append(edge)
                 self.settle_times.append(settle)
                 self.opacities.append(opacity)
                 self.energy_trails.append(energy)
 
         self.arrivals = []
         self.frame_spacing_limited = False
-        if mode == "sequential":
+        if mode == "routed":
+            self._prepare_routes(devices, settings, plans, book, fps)
+        elif mode == "sequential":
             # Reserve all pre-device gaps and the longest settle tail, then
             # distribute the remaining fixed travel budget globally.
             budget = self.duration - sum(p[1] for p in plans) - max(p[2] for p in plans)
@@ -564,10 +653,141 @@ class ProceduralEffect:
                                      stagger_arrivals(fractions, spread, fps, 1, priority))
                 self.frame_spacing_limited |= n > 1 and spread < (n-1)/fps
 
+    def _prepare_routes(self, devices, settings, plans, book, fps):
+        """Compile an explicit directed acyclic handoff graph into arrival times.
+
+        The earliest incoming handoff starts a device once. A device remains
+        independent of hardware adjacency; no connection is inferred from SDK
+        order. Scale travel, not delays or settle windows, to fit the deadline.
+        """
+        ids = {device.device: i for i, device in enumerate(devices)}
+        edges = [[] for _ in devices]
+        indegree = [0] * len(devices)
+        roots = []
+        for i, (device, item, plan) in enumerate(zip(devices, settings, plans)):
+            root = item.get("root", i == 0)
+            if type(root) is not bool:
+                raise ValueError("Melt route root must be boolean")
+            if root:
+                roots.append(i)
+            spread = item.get("spread", "stop")
+            if spread not in ("stop", "next", "branch"):
+                raise ValueError("Melt spread must be stop, next or branch")
+            if spread == "stop":
+                if "spread_to" in item or "handoff" in item:
+                    raise ValueError("Stopping Melt device cannot specify a handoff")
+                continue
+            if spread == "next" and "spread_to" not in item:
+                if i + 1 == len(devices):
+                    raise ValueError("Melt next has no following device")
+                targets = [i + 1]
+            else:
+                names = item.get("spread_to")
+                if (not isinstance(names, list)
+                        or (len(names) != 1 if spread == "next" else len(names) < 2)):
+                    raise ValueError("Melt next needs one destination; branch needs two or more")
+                targets = []
+                for name in names:
+                    addr = book.resolve(name)
+                    if addr.pixel is not None or addr.device not in ids:
+                        raise ValueError("Melt handoff destination must be a listed whole device")
+                    targets.append(ids[addr.device])
+            if i in targets or len(set(targets)) != len(targets):
+                raise ValueError("Melt handoff destinations must be unique other devices")
+            handoff = item.get("handoff", {})
+            if not isinstance(handoff, dict) or set(handoff) - {"when", "pixel", "delay"}:
+                raise ValueError("Invalid Melt handoff fields")
+            when = handoff.get("when", "covered")
+            if when not in ("pixel", "covered", "settled"):
+                raise ValueError("Melt handoff when must be pixel, covered or settled")
+            pixel = None
+            if when == "pixel":
+                origin = handoff.get("pixel")
+                if type(origin) is int:
+                    pixel = origin
+                else:
+                    addr = book.resolve(origin)
+                    if addr.device != device.device or addr.pixel is None:
+                        raise ValueError("Melt handoff pixel must belong to the source device")
+                    pixel = addr.pixel
+                if not 1 <= pixel <= plan[0]:
+                    raise ValueError("Melt handoff pixel out of range")
+                pixel -= 1
+            elif "pixel" in handoff:
+                raise ValueError("Melt handoff pixel requires when=pixel")
+            gap = number(handoff.get("delay", 0), "Melt handoff delay", 0)
+            for target in targets:
+                edges[i].append((target, when, pixel, gap))
+                indegree[target] += 1
+        if not roots:
+            raise ValueError("Routed Melt requires at least one root")
+        # Deterministic topological order also rejects cycles in unlit branches.
+        queue = [i for i, degree in enumerate(indegree) if degree == 0]
+        heapq.heapify(queue)
+        order = []
+        while queue:
+            i = heapq.heappop(queue)
+            order.append(i)
+            for target, *_ in edges[i]:
+                indegree[target] -= 1
+                if indegree[target] == 0:
+                    heapq.heappush(queue, target)
+        if len(order) != len(devices):
+            raise ValueError("Melt handoff graph contains a cycle")
+        reachable = set(roots)
+        for i in order:
+            if i in reachable:
+                reachable.update(target for target, *_ in edges[i])
+        maximum = max((plans[i][3] for i in reachable), default=0)
+        weights = [p[3] / maximum if maximum else 0 for p in plans]
+        if any(plans[i][3] and weights[i] == 0 for i in reachable):
+            raise ValueError("Melt route speeds exceed supported numeric range")
+
+        def schedule(scale):
+            incoming = [0 if i in roots else math.inf for i in range(len(devices))]
+            arrivals = [[math.inf] * p[0] for p in plans]
+            finish = 0
+            limited = False
+            for i in order:
+                if not math.isfinite(incoming[i]):
+                    if i in reachable:
+                        finish = math.inf
+                    continue
+                n, delay, settle, _, fractions, priority = plans[i]
+                start = incoming[i] + delay
+                spread = scale * weights[i]
+                relative = stagger_arrivals(fractions, spread, fps, 1, priority)
+                arrivals[i] = [start + t for t in relative]
+                end = start + spread
+                finish = max(finish, end + settle)
+                limited |= n > 1 and spread < (n - 1) / fps
+                for target, when, pixel, gap in edges[i]:
+                    trigger = (arrivals[i][pixel] if when == "pixel" else
+                               end + settle if when == "settled" else end)
+                    incoming[target] = min(incoming[target], trigger + gap)
+            return finish, arrivals, limited
+
+        # At scale zero, only exact delays and settle windows consume time.
+        if schedule(0)[0] >= self.duration:
+            raise ValueError("Routed Melt delays and settling leave no travel time")
+        low, high = 0.0, self.duration
+        if maximum:
+            for _ in range(64):
+                mid = (low + high) / 2
+                if schedule(mid)[0] <= self.duration:
+                    low = mid
+                else:
+                    high = mid
+        _, arrivals, self.frame_spacing_limited = schedule(low)
+        for i in reachable:
+            if len(set(arrivals[i])) != len(arrivals[i]):
+                raise ValueError("Melt route travel intervals exceed numeric precision")
+        self.arrivals = [time for device in arrivals for time in device]
+
     def render(self, elapsed):
         """Yield samples in configured order; omitted pixels leave lower layers intact."""
         local = elapsed - self.start
-        finished = elapsed >= self.start + self.duration
+        finished = elapsed >= self.end
         if elapsed < self.start or (finished and not self.hold):
             return
         p = clamp(local / self.duration)
@@ -578,9 +798,14 @@ class ProceduralEffect:
             x = i / max(1, n - 1)
             amount, rgb = 1, self.color
             if kind == "melt":
+                if not math.isfinite(self.arrivals[index]):
+                    continue
                 age = local - self.arrivals[index]
-                if finished:
+                if elapsed >= self.start + self.duration or finished:
                     rgb = self.trail_colors[index]
+                    if self.flash and self.flash.enabled and not finished:
+                        rgb = mix(rgb, self.flash.color or self.flash_colors[index],
+                                  self.flash.amount(elapsed - (self.start + self.duration)))
                 elif age < 0:
                     continue
                 elif self.energy_trails[index]:

@@ -87,6 +87,8 @@ for timing, per-device parameters and persistence. The Keystone samples use
 the known SDK ring and Aura 00/01 addresses; a connected physical strip on
 either channel is not assumed.
 
+Both kits also contain `melt-routed-flash`, which demonstrates explicit handoffs and a half-second completion flash without changing the original demos.
+
 All five themed demos now include multi-stage energy trails. Glaciation mixes
 time and pixel-based trails on separate devices; Lava demonstrates timed
 exponential cooling, and Reclamation uses a pixel-width decay.
@@ -95,6 +97,9 @@ exponential cooling, and Reclamation uses a pixel-width decay.
 
 The `keystone/staging/prepare_rapid_assimilation.py` helper creates an
 isolated copy of an existing locally tuned eight-second full-system scene.
+Use `--variant flash` for the original propagation followed by a 0.50s flash,
+or `--variant routed` for explicit device chains/branches followed by the
+same flash. The new variants each run for 8.50 seconds.
 It needs the staging checkout's actual mapping and scene; it deliberately
 does not enable pending hardware in the sanitized example. See the
 [procedural effects guide](../docs/procedural-effects.md#keystone-repeat-the-eight-second-staging-test).

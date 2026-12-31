@@ -136,6 +136,61 @@ class MeltIsolationTests(unittest.TestCase):
         self.assertEqual(samples,[(88,232,42)])
         final.assert_called_once_with("rapid-assimilation")
 
+    def test_staging_flash_and_routed_variants(self):
+        with redirect_stdout(io.StringIO()):
+            flash_path = prepare(self.root, "flash")
+            route_path = prepare(self.root, "routed")
+        flash = engine.load_sequence(flash_path.stem)
+        route = engine.load_sequence(route_path.stem)
+        self.assertEqual(flash["duration"], 8.5)
+        self.assertEqual(route["duration"], 8.5)
+        baseline = self.compile(self.source["effects"][0])
+        flash_effect = self.compile(flash["effects"][0])
+        routed_effect = self.compile(route["effects"][0])
+        self.assertEqual(flash_effect.arrivals, baseline.arrivals)
+        self.assertEqual(flash_effect.edge_colors, baseline.edge_colors)
+        self.assertEqual(len(routed_effect.active_locations), 216)
+        # Check real outgoing composed frames, including non-Melt LEDs.
+        instance = engine.LightingEngine.__new__(engine.LightingEngine)
+        instance.last, instance.current = {}, {}
+        output = {}
+        def pixels(group, colors, background):
+            output[group] = tuple(colors)
+        active = set(routed_effect.active_locations)
+        def clock(duration, callback):
+            self.assertEqual(duration, 8.5)
+            for t in (8, 8.15, 8.5):
+                callback(t)
+                self.assertEqual(sum(len(v) for v in output.values()),222)
+                for group, colors in output.items():
+                    for i,rgb in enumerate(colors):
+                        expected = (88,232,42) if t==8.15 and (group,i) in active else (0,8,0)
+                        self.assertEqual(rgb, expected)
+        for name in (flash_path.stem, route_path.stem):
+            with patch.object(instance,"pixels",side_effect=pixels), \
+                 patch.object(instance,"apply_profile") as final, \
+                 patch.object(engine,"run_clock",side_effect=clock), redirect_stdout(io.StringIO()):
+                instance.play(name)
+            final.assert_called_once_with("rapid-assimilation")
+        # The routed demo branches at DIMM 01, then each route hands off
+        # after coverage; converging handoffs start a target only once.
+        cfg = copy.deepcopy(route["effects"][0])
+        items = {engine.ADDRESSES.resolve(d["address"]).device:d for d in cfg["devices"]}
+        def entry(name):
+            return items[engine.ADDRESSES.resolve(name).device]
+        def times(effect,name):
+            keys=engine.ADDRESSES.resolve(name).keys
+            return [effect.arrivals[effect.locations.index(engine.ADDRESSES.locations[k])] for k in keys]
+        self.assertAlmostEqual(min(times(routed_effect,"dimm01.argb")),
+                               max(times(routed_effect,"wraith-ring.argb")))
+        self.assertAlmostEqual(min(times(routed_effect,"dimm02.argb")),
+                               min(times(routed_effect,"aura00.argb")))
+        entry("dimm04.argb").update(spread="next",spread_to=[entry("motherboard.argb.01")["address"]])
+        converged=self.compile(cfg)
+        earliest=min(max(times(converged,"dimm04.argb")),max(times(converged,"aura04.argb")))
+        self.assertAlmostEqual(min(times(converged,"motherboard.argb.01")),earliest)
+        self.assertEqual(len(set(times(converged,"motherboard.argb.01"))),30)
+
     def test_rejects_overlapping_layers_by_physical_location(self):
         cfg = copy.deepcopy(self.source["effects"][0])
         cfg["isolate"] = True

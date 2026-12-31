@@ -456,6 +456,8 @@ breathing, gradient, wave, scanner, propagation, pulse and **melt**. Effects
 can target sized logical zones or ordered lists of named devices/pixels.
 Melt supports one or more origins per device, sequential, parallel or staggered propagation, per-device speeds and palettes, and collision-safe fronts that settle from leading-edge to trailing color. Optional multi-stage energy trails add pixel- or time-based decay, intermediate holds and configurable transition curves. It can hold the result into a matching final profile. Set `isolate: true` to keep unreached pixels at their starting zone color and reject competing pixel layers, without changing the timing of the other lights.
 
+Routed Melt supports explicit device boundaries, handoffs and branching; an optional completion flash can reserve time within the effect or extend it (default flash length: 0.50 seconds).
+
 See the [procedural effects reference](docs/procedural-effects.md) for all
 parameters, precedence, and sample configurations in
 [examples/effect-library](examples/effect-library/).

@@ -193,6 +193,7 @@ unchanged, including its global sequential arrival spacing.
 | `sequential` (default) | Process devices in list order; the next starts only after the previous is fully covered. Its delay adds a gap before that device. Earlier trailing pixels may still settle. |
 | `parallel` | The first origin on each device starts together. Devices progress independently and may finish at different times. Delays must be zero; use staggered for delayed starts. |
 | `staggered` | Each device begins at its own delay measured from effect start. Different devices may overlap. |
+| `routed` | Follow explicit device handoffs; stop, chain, branch or converge without assuming hardware adjacency. |
 
 Device objects require a unique enabled whole ARGB `address` (aliases are
 accepted). The following fields override or supplement the effect defaults:
@@ -249,6 +250,109 @@ The Keystone demonstrations use the Wraith ring and selected Aura SDK
 channels, not pending physical strip or DIMM names. Their physical visibility
 and refresh rate still require on-device verification. Copy the matching
 profiles with the sequences; see the [examples guide](../examples/README.md).
+
+### Routed Melt: device boundaries and handoffs
+
+Set `"propagation": "routed"` to opt into explicit propagation paths. The
+legacy sequential, parallel and staggered modes are unchanged; route-specific
+fields in those modes are rejected instead of silently ignored.
+
+```json5
+"devices": [
+  {
+    "address": "wraith-ring.argb",
+    "start_pixels": [5, 11],
+    "closed_loop": true,
+    "root": true,
+    "spread": "branch",
+    "spread_to": ["aura00.argb", "aura01.argb"],
+    "handoff": { "when": "pixel", "pixel": 15, "delay": 0.15 }
+  },
+  {
+    "address": "aura00.argb",
+    "start_pixel": 10,
+    "spread": "stop"
+  },
+  {
+    "address": "aura01.argb",
+    "start_pixel": 21,
+    "spread": "stop"
+  }
+]
+```
+
+| Device field | Meaning |
+| --- | --- |
+| `root` | Boolean. First listed device defaults to true, others false. A true root can start independently at its own `delay`. |
+| `spread` | `stop` (default) ends the route at this device; `next` passes to the next listed device; `branch` starts two or more listed destinations. |
+| `spread_to` | List of enabled whole-device names/aliases in this Melt. Required for branch, optional single destination for next, forbidden for stop. |
+| `handoff.when` | `covered` (default) after all source pixels arrive; `settled` after the complete source settle window; `pixel` upon arrival at a designated source pixel. |
+| `handoff.pixel` | Required only for pixel handoffs; one-based integer or source pixel address. |
+| `handoff.delay` | Additional nonnegative seconds after the source trigger. Destination's own `delay` is then added once. |
+
+Devices with no path from any root do not receive Melt samples, isolation
+or completion flash. They continue to follow their normal zone/target tracks.
+Explicit independent roots allow separate chains. A destination with multiple
+incoming paths starts at its earliest trigger; later handoffs cannot restart
+the device. Cycles, self-links, duplicate/unknown/disabled destinations,
+invalid source pixels and impossible timing are rejected.
+
+Routed timing scales relative travel times against the propagation deadline;
+explicit delays and settle windows stay exact. Each device retains its own
+multi-origin order, logical pixel orientation, palette and decay. Arrivals
+within a device are individually paced whenever the time budget permits.
+A handoff can overlap two devices, and different branches can introduce
+pixels in the same frame. A short deadline may require denser arrivals.
+No physical inter-device connections are inferred. Example:
+`melt-routed-flash.json` in each demo kit.
+
+### Completion energy flash
+
+Melt can optionally append a synchronized energy pulse after its propagation
+and settle window. It flashes only reached Melt pixels; a stopped or
+unreachable device is not implicitly lit. The flash is disabled by default,
+and it never resets individual arrival clocks or alters persistent colors.
+
+```json5
+"completion_flash": {
+  "enabled": true,
+  "color": "#58E82A", // omit to inherit each device's exact nominal leading color
+  "rise": 0.10,
+  "hold": 0.10,
+  "fall": 0.30,
+  "transition": "smooth",
+  "repetitions": 1,
+  "timing": "extend_duration"
+}
+```
+
+| Field | Meaning / default |
+| --- | --- |
+| `enabled` | Boolean, false. |
+| `color` | RGB or hex; omitted inherits the per-device leading color without random variation. |
+| `rise` | Positive seconds, 0.10. |
+| `hold` | Nonnegative seconds, 0.10. |
+| `fall` | Positive seconds, 0.30. |
+| `transition` | smooth (default), linear, exponential or immediate. |
+| `repetitions` | Positive integer, 1. |
+| `timing` | within_duration (default) or extend_duration. |
+
+A cycle defaults to exactly 0.50 seconds. The total flash budget is
+`(rise + hold + fall) * repetitions`. It starts from each pixel's settled
+color, rises to the flash color, holds and returns to its settled color.
+For `within_duration`, travel and settling fit into the authored effect
+duration minus the flash budget; validation rejects impossible timing.
+For `extend_duration`, the effect retains its authored propagation and
+settle window and the flash extends its end. The engine reports and runs
+the maximum of the authored sequence duration and any extended effect end;
+other tracks hold their last keyframe after the authored deadline. Thus
+an eight-second Melt ending at sequence end plays for 8.50 seconds.
+A flash on an earlier effect may fit into an already longer sequence.
+Holding Melt persists at its exact settled color after the flash; temporary
+Melt releases its overlay at the end as usual. The normal opacity and
+precedence rules apply (use isolation to reject conflicting overrides).
+Actual hardware frame drops can shorten the visible peak; duration takes
+priority.
 
 ### Multi-stage energy trails
 
@@ -340,7 +444,7 @@ From lowest to highest precedence:
 
 ### Isolated Melt: no premature zone-wide illumination
 
-Set `"isolate": true` on a Melt effect to reserve its physical pixel locations
+Set `"isolate": true` on a Melt effect to reserve its reachable physical pixel locations
 from sequence time zero. Before their first arrival they retain their zone's
 time-zero keyframe color (not the live hardware color). After arrival they
 use that same fixed background for blending, and an opaque holding Melt
@@ -395,7 +499,14 @@ four enabled DIMM endpoints, Aura indices 00–04 and motherboard ARGB),
 the eight-second duration and full dark-green final profile. It writes
 `sequences/rapid-assimilation-continuous.json` without modifying the
 original scene, profile, private mapping, or per-device origins and
-speeds. It refuses to overwrite a different existing file. The original
+speeds. Use `--variant flash` to create
+`rapid-assimilation-flash.json` (eight-second original propagation plus
+0.50-second pulse), or `--variant routed` to create
+`rapid-assimilation-routed.json` (an eight-second logical chain/branch
+demo plus the same pulse). The routed variant changes the propagation mode
+and handoffs intentionally but keeps all local device origins, speeds and
+palette values. Both take 8.50 seconds and retain the original final profile.
+It refuses to overwrite a different existing file. The original
 zone tracks are retained for the six non-Melt SDK positions, while the
 Melt pixels are isolated. No physical DIMM ordering, strip length or
 additional Aura channel is inferred or enabled.
