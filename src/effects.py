@@ -112,8 +112,35 @@ def distances(count, entry, closed, rng, randomness):
     return best
 
 
+def stagger_arrivals(arrivals, spread, fps, randomness):
+    """Serialize the growing front without changing its total travel time.
+
+    Sorting graph distances preserves causality: an adjacent predecessor always
+    arrives first, and each device is completed before the next one starts.
+    Reserve a frame interval (with slight scheduling headroom) between newly
+    reached pixels when possible. If the sequence is too short, distribute
+    arrivals evenly instead of bunching them into avoidable multi-pixel jumps.
+    """
+    if len(arrivals) == 1:
+        return [0.0]
+    order = sorted(range(len(arrivals)), key=lambda index: (arrivals[index], index))
+    steps = len(order) - 1
+    average = spread / steps
+    minimum = min(average, max(1.05 / fps, average * 0.25))
+    slack = max(0.0, spread - minimum * steps)
+    span = arrivals[order[-1]]
+    result = [0.0] * len(order)
+    for rank, index in enumerate(order):
+        # With randomness disabled, use exactly uniform arrival spacing.
+        # Otherwise retain graph timing differences in the remaining budget.
+        fraction = arrivals[index] / span if randomness else rank / steps
+        result[index] = rank * minimum + fraction * slack
+    result[order[-1]] = spread
+    return result
+
+
 class ProceduralEffect:
-    def __init__(self, config, duration, layouts, book):
+    def __init__(self, config, duration, layouts, book, *, fps=30):
         if not isinstance(config, dict) or not isinstance(config.get("type"), str):
             raise ValueError("Invalid procedural effect")
         self.kind = config["type"]
@@ -150,9 +177,9 @@ class ProceduralEffect:
         if self.kind == "pulse":
             self.duty_cycle = number(config.get("duty_cycle", 0.35), "pulse duty cycle", positive=True, maximum=1)
         if self.kind == "melt":
-            self._prepare_melt(config, devices, book)
+            self._prepare_melt(config, devices, book, number(fps, "FPS", positive=True))
 
-    def _prepare_melt(self, config, devices, book):
+    def _prepare_melt(self, config, devices, book, fps):
         if not devices or any(d.pixel is not None or book.definitions[d.device]["type"] != "argb" for d in devices):
             raise ValueError("Melt targets must be ordered whole ARGB device addresses")
         first = book.resolve(config.get("start_pixel"))
@@ -200,9 +227,9 @@ class ProceduralEffect:
             arrivals.extend(offset + t for t in times)
             # Start the next device only after the previous one is fully covered.
             offset += max(times) + 1 + randomness * rng.uniform(-0.8, 0.8)
-        span = max(arrivals)
         spread = self.duration - self.settle
-        self.arrivals = [t / span * spread if span else 0 for t in arrivals]
+        self.frame_spacing_limited = self.count > 1 and spread < (self.count - 1) / fps
+        self.arrivals = stagger_arrivals(arrivals, spread, fps, randomness)
         self.edge_colors = [
             tuple(round(max(0, min(255, v * factor))) for v in self.edge_color)
             for factor in [1 + variation * rng.uniform(-1, 1) for _ in arrivals]

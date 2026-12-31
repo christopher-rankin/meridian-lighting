@@ -86,7 +86,7 @@ every pixel in the previous device has been reached. Pixels already covered
 by the front remain illuminated. The leading edge can be brighter, darker
 or a different hue, then eases into the configured trailing color. Different
 edge travel times and shades make the front organic rather than a uniform
-sweep. Randomness is seeded and independent of dropped frames or FPS.
+sweep. Randomness is seeded and reproducible at a given frame rate; the path is independent of skipped frames. The leading edge introduces one new pixel at a time rather than entire groups of equally distant pixels.
 
 ```json5
 {
@@ -115,13 +115,30 @@ sweep. Randomness is seeded and independent of dropped frames or FPS.
 | `color` | Required trailing color, exact once settled at full intensity. |
 | `edge_color` | Leading-edge color, defaults to color. |
 | `settle` | Seconds for each newly reached pixel to ease from edge to trail. Positive and less than duration; defaults to duration / 4. |
-| `randomness` | 0–1, default .5. Zero makes adjacent steps uniform. Higher values produce more unequal rates. |
+| `randomness` | 0–1, default .5. Zero makes new-pixel arrival intervals uniform. Higher values produce more unequal rates. |
 | `variation` | 0–1, default 0. Random per-pixel leading-edge brightness variation (clamped RGB); the original seed stays exact and the settled trail is uniform. |
 | `seed` | Integer random seed, default 0. Change it for another reproducible pattern. |
 | `hold` | Boolean, default false. With false, the overlay ends at its scheduled end. With true, the trail stays through the rest of the sequence; the final profile must match the actual composed terminal colors. Holding requires intensity 1. |
 
 The total travel time is normalized so the last pixel is reached at
 duration minus settle; by the end all pixels have converged to color.
+
+Each pixel has a distinct arrival time, even when two directions reach
+equally distant pixels. When the travel budget permits, arrivals are separated
+by at least one frame at the configured FPS (with limited scheduling
+headroom and room for irregular timing). At 30 FPS, for example, spreading
+through 45 pixels requires at least 44 / 30 = 1.47 seconds of travel time,
+plus the settle period, for one new pixel per ideal frame. Allow substantially
+more time for a slow, organic-looking effect.
+
+Sequence duration takes priority over frame pacing: if the travel budget is
+shorter than (pixel count - 1) / FPS, arrivals are spread uniformly across the
+available time and a warning is logged during playback. Hardware or scheduler
+delays can also cause several individually scheduled arrivals to become visible
+in the same rendered frame. The engine does not extend the animation or
+attempt to replay missed frames. Previously reached pixels can settle in
+parallel while exactly one new pixel enters the front at each arrival.
+
 A new device starts only after the previous one is fully covered, although
 the previous device's last pixels may still be settling. Within each device,
 Melt propagates in both directions from its entry pixel using logical pixel

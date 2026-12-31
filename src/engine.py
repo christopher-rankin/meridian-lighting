@@ -414,7 +414,7 @@ def load_sequence(name):
         if not isinstance(effect, dict):
             raise ValueError("Invalid effect")
         if effect.get("type") != "sparkle":
-            procedural.append(ProceduralEffect(effect, duration, PIXEL_LAYOUTS, ADDRESSES))
+            procedural.append(ProceduralEffect(effect, duration, PIXEL_LAYOUTS, ADDRESSES, fps=CONFIG["fps"]))
             continue
         if not isinstance(effect.get("group"), str):
             raise ValueError("Invalid sparkle group")
@@ -897,7 +897,7 @@ class LightingEngine:
             if effect["type"] == "sparkle"
         }
         procedural = [
-            ProceduralEffect(effect, sequence["duration"], PIXEL_LAYOUTS, ADDRESSES)
+            ProceduralEffect(effect, sequence["duration"], PIXEL_LAYOUTS, ADDRESSES, fps=CONFIG["fps"])
             for effect in sequence.get("effects", []) if effect["type"] != "sparkle"
         ]
 
@@ -905,6 +905,11 @@ class LightingEngine:
             f"Playing {sequence['title']} "
             f"({sequence['duration']:.2f}s)"
         )
+
+        for effect in procedural:
+            if effect.kind == "melt" and effect.frame_spacing_limited:
+                log("Melt has more pixel arrivals than available frame intervals; "
+                    "maintaining sequence duration may reveal multiple pixels per frame")
 
         self.profile = None
 

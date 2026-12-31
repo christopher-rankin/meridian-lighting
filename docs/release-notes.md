@@ -6,7 +6,9 @@
   chase, orbit, breathing, gradient, wave, scanner, propagation, pulse and Melt.
 - Melt supports an exact start pixel, ordered ARGB devices, reproducible
   variable front speed and color, optional closed ring paths, and a temporary
-  or holding overlay with final-profile validation.
+  or holding overlay with final-profile validation. Stagger distinct pixel
+  arrivals by at least one configured frame when the travel budget allows,
+  while preserving the requested sequence duration if frames are skipped.
 - Add a standalone effect-library example set and optional Keystone SDK demo.
 - Preserve legacy sparkle, direct targets, existing sequences, configuration
   and schedule behavior. No physical mapping or production deployment changes.

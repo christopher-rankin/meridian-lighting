@@ -23,7 +23,7 @@ class EffectTests(unittest.TestCase):
         config = {"type": kind, "targets": ["first-strip"], "start": 0,
                   "duration": 8, "color": [0, 100, 20]}
         config.update(options)
-        return ProceduralEffect(config, 12, engine.PIXEL_LAYOUTS, engine.ADDRESSES)
+        return ProceduralEffect(config, 12, engine.PIXEL_LAYOUTS, engine.ADDRESSES, fps=engine.CONFIG["fps"])
 
     def melt(self, **options):
         config = {"targets": ["first-strip", "second-strip"], "start_pixel": "first-strip.04",
@@ -40,7 +40,7 @@ class EffectTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 sequence = engine.load_sequence(kind)
                 effect = ProceduralEffect(sequence["effects"][0], sequence["duration"],
-                                          engine.PIXEL_LAYOUTS, engine.ADDRESSES)
+                                          engine.PIXEL_LAYOUTS, engine.ADDRESSES, fps=engine.CONFIG["fps"])
                 self.assertFalse(self.samples(effect, -1))
                 self.assertTrue(any(self.samples(effect, i/30) for i in range(180)))
                 for i in range(0, int(sequence["duration"]*30)+1):
@@ -91,13 +91,14 @@ class EffectTests(unittest.TestCase):
         effect = self.melt(randomness=0, variation=0)
         first = self.samples(effect,0)
         self.assertEqual(first,{("first",3): ((0,250,50),1)})
-        self.assertEqual(effect.arrivals[2], effect.arrivals[4])
+        self.assertLess(effect.arrivals[2], effect.arrivals[4])
         self.assertLess(effect.arrivals[2], effect.arrivals[1])
         self.assertLess(max(effect.arrivals[:8]), min(effect.arrivals[8:]))
         previous = set()
         for i in range(241):
             frame = self.samples(effect,i/30)
             self.assertTrue(previous <= set(frame))
+            self.assertLessEqual(len(set(frame) - previous), 1)
             previous = set(frame)
         half = self.samples(effect,1)[("first",3)][0]
         self.assertEqual(half,(0,175,35))
@@ -120,7 +121,8 @@ class EffectTests(unittest.TestCase):
         # must resolve its logical .03 address using the existing zone offsets.
         self.assertEqual(a.locations[10],engine.ADDRESSES.locations[engine.ADDRESSES.resolve("second-strip.03").keys[0]])
         ring = self.melt(start_pixel="first-strip.01", closed=["first-strip"], randomness=0)
-        self.assertEqual(ring.arrivals[1],ring.arrivals[7])
+        self.assertLess(ring.arrivals[1],ring.arrivals[7])
+        self.assertLess(ring.arrivals[7],ring.arrivals[2])
 
     def test_invalid_parameters(self):
         for kind, options in [
@@ -234,3 +236,68 @@ class EffectTests(unittest.TestCase):
             self.effect("melt",targets=["dimm01.argb"],start_pixel="dimm01.argb.01")
         with self.assertRaisesRegex(ValueError,"whole ARGB"):
             self.effect("melt",targets=["motherboard01.led"],start_pixel="motherboard01.led")
+
+    def test_melt_serializes_arrivals_across_devices_and_fps(self):
+        # At several configured rates, each normal-cadence frame should
+        # introduce at most one previously untouched pixel, even at a ring
+        # seam or when two expanding fronts would previously have tied.
+        for fps in (10, 24, 30, 60):
+            for randomness in (0, 0.5, 1):
+                with self.subTest(fps=fps, randomness=randomness), patch.dict(engine.CONFIG, {"fps": fps}):
+                    effect = self.melt(start=0.017, randomness=randomness,
+                                       closed=["first-strip"], entry_pixels=["second-strip.03"])
+                    previous = set()
+                    for frame_index in range(8 * fps + 2):
+                        frame = set(self.samples(effect, frame_index / fps))
+                        self.assertTrue(previous <= frame)
+                        self.assertLessEqual(len(frame - previous), 1)
+                        previous = frame
+                    self.assertEqual(len(previous), 13)
+                    ordered = sorted(effect.arrivals)
+                    self.assertEqual(len(set(ordered)), 13)
+                    self.assertFalse(effect.frame_spacing_limited)
+                    self.assertAlmostEqual(ordered[-1], 6)
+                    self.assertTrue(all(b-a >= 1/fps for a,b in zip(ordered,ordered[1:])))
+                    self.assertLess(max(effect.arrivals[:8]), min(effect.arrivals[8:]))
+
+    def test_melt_short_duration_and_dropped_frames_preserve_deadline(self):
+        # There are only three 30-FPS frame intervals for 12 arrivals.
+        # Compress evenly rather than extending the timeline or clumping
+        # arrivals, and still settle every pixel at the configured end.
+        effect = self.melt(duration=0.2, settle=0.1, randomness=1)
+        ordered = sorted(effect.arrivals)
+        self.assertEqual(len(set(ordered)), 13)
+        self.assertTrue(effect.frame_spacing_limited)
+        self.assertAlmostEqual(ordered[-1], 0.1)
+        for a,b in zip(ordered,ordered[1:]):
+            self.assertAlmostEqual(b-a, 0.1/12)
+        self.assertEqual(len(self.samples(effect,0)),1)
+        self.assertGreater(len(self.samples(effect,1/30)),1)
+        self.assertEqual(len(self.samples(effect,0.2)),13)
+        self.assertTrue(all(c == (0,100,20) for c,a in self.samples(effect,0.2).values()))
+        # A skipped frame may also cross several otherwise distinct arrivals.
+        normal = self.melt(randomness=0.8)
+        self.assertGreater(len(self.samples(normal,5)),1)
+        self.assertEqual(len(self.samples(normal,8)),13)
+
+    def test_keystone_melt_demo_introduces_only_one_new_pixel_per_frame(self):
+        example = ROOT.parent / "keystone"
+        with patch.object(engine, "ROOT", example):
+            engine.configure(example / "config/engine.example.json")
+            sequence = engine.load_sequence("melt-demo")
+            fps = engine.CONFIG["fps"]
+            effect = ProceduralEffect(sequence["effects"][0], sequence["duration"],
+                                      engine.PIXEL_LAYOUTS, engine.ADDRESSES, fps=fps)
+            previous = set()
+            introduced = 0
+            for index in range(int(sequence["duration"] * fps) + 1):
+                frame = set(self.samples(effect, index / fps))
+                new = frame - previous
+                self.assertLessEqual(len(new), 1)
+                self.assertTrue(previous <= frame)
+                if any(group == "ambient" for group, _ in new):
+                    self.assertTrue(all(slot in previous for slot in effect.locations[:15]))
+                introduced += len(new)
+                previous = frame
+            self.assertEqual(introduced, 45)
+            self.assertEqual(len(previous), 45)
