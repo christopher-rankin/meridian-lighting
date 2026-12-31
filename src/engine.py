@@ -25,10 +25,10 @@ from openrgb.utils import ModeColors, RGBColor
 
 if __package__:
     from .addressing import AddressBook
-    from .effects import ProceduralEffect
+    from .effects import ProceduralEffect, normalize_melt_config
 else:
     from addressing import AddressBook
-    from effects import ProceduralEffect
+    from effects import ProceduralEffect, normalize_melt_config
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -410,7 +410,10 @@ def load_sequence(name):
     effects = sequence.get("effects", [])
     if not isinstance(effects, list):
         raise ValueError("Effects must be a list")
-    for effect in effects:
+    normalized_effects = [normalize_melt_config(effect) for effect in effects]
+    if "effects" in sequence:
+        sequence["effects"] = normalized_effects
+    for effect in normalized_effects:
         if not isinstance(effect, dict):
             raise ValueError("Invalid effect")
         if effect.get("type") != "sparkle":

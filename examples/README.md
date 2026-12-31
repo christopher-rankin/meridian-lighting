@@ -75,3 +75,14 @@ controlled hardware test. Do not use fictitious mappings on a real controller.
 
 See [lighting addresses](../docs/lighting-addresses.md) and
 [zone configuration](../docs/zone-configuration.md) for the full schema.
+
+## Multi-origin Melt demonstrations
+
+Both the Keystone and effect-library kits include `melt-assimilation`,
+`melt-lava`, `melt-glaciation`, `melt-reclamation` and `melt-liquid-gold`.
+Four include matching holding profiles; Lava returns to the existing Day
+profile. No demo is scheduled automatically. See the
+[procedural effects guide](../docs/procedural-effects.md#multi-origin-and-multi-device-melt)
+for timing, per-device parameters and persistence. The Keystone samples use
+the known SDK ring and Aura 00/01 addresses; a connected physical strip on
+either channel is not assumed.

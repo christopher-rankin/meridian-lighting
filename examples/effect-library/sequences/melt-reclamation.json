@@ -1,0 +1,74 @@
+{
+  "title": "Reclamation \u2014 Multi-origin Melt",
+  "duration": 18,
+  "final_profile": "melt-reclamation",
+  "tracks": {
+    "first": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ],
+    "second": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ]
+  },
+  "effects": [
+    {
+      "type": "gradient",
+      "targets": [
+        "first-strip",
+        "second-strip"
+      ],
+      "start": 0,
+      "duration": 18,
+      "color": "#004D05",
+      "end_color": "#004D05"
+    },
+    {
+      "type": "melt",
+      "propagation": "staggered",
+      "start": 0,
+      "duration": 16,
+      "leading_color": "#83D9FF",
+      "trailing_color": "#003B94",
+      "settle_duration": 2,
+      "randomness": 0.5,
+      "variation": 0.12,
+      "seed": 47,
+      "persist": true,
+      "devices": [
+        {
+          "address": "first-strip",
+          "start_pixels": [
+            2,
+            6
+          ],
+          "speed": 1,
+          "randomness": 0.7,
+          "delay": 0
+        },
+        {
+          "address": "second-strip",
+          "start_pixels": [
+            2
+          ],
+          "speed": 0.78,
+          "randomness": 0.85,
+          "delay": 2
+        }
+      ]
+    }
+  ]
+}

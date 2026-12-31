@@ -1,0 +1,62 @@
+{
+  "title": "Assimilation \u2014 Multi-origin Melt",
+  "duration": 18,
+  "final_profile": "melt-assimilation",
+  "tracks": {
+    "first": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ],
+    "second": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ]
+  },
+  "effects": [
+    {
+      "type": "melt",
+      "propagation": "parallel",
+      "start": 0,
+      "duration": 16,
+      "leading_color": "#58E82A",
+      "trailing_color": "#004D05",
+      "settle_duration": 2,
+      "randomness": 0.5,
+      "variation": 0.12,
+      "seed": 47,
+      "persist": true,
+      "devices": [
+        {
+          "address": "first-strip",
+          "start_pixels": [
+            2,
+            6
+          ],
+          "speed": 1,
+          "randomness": 0.7
+        },
+        {
+          "address": "second-strip",
+          "start_pixels": [
+            1,
+            4
+          ],
+          "speed": 0.78,
+          "randomness": 0.85
+        }
+      ]
+    }
+  ]
+}

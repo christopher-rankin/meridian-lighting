@@ -28,7 +28,7 @@ schema; `direct` remains the baseline zone/device effect.
 | `intensity` | Optional opacity, 0–1, default 1. The effect blends over the current background (or preceding layer). |
 | `reverse` | Optional boolean for chase, orbit, scanner, gradient, propagation and wave; reverses the ordered pixels, not the hardware map. |
 
-Use exactly one of `group` and `targets`. All group effects require known SDK
+Use exactly one of `group` and `targets`, except the multi-origin Melt format, which uses `devices` instead. All group effects require known SDK
 pixel lengths and usable per-LED Direct support. Addresses follow the
 [logical address guide](lighting-addresses.md), including explicit pixel order
 or reversal configured for each device. An effects target list is independent
@@ -54,7 +54,7 @@ cycle counts are allowed; a new cycle starts when the preceding one ends.
 | `scanner` | Highlight sweeps from one end to the other and returns. | `width` positive pixels (default 3), `cycles` (default 1, one round trip), `reverse`. |
 | `propagation` | A single smooth advancing front fills the selection in order. | `softness` 0–1 (default .15), `reverse`. |
 | `pulse` | All selected pixels flash together with a smooth rise and fall followed by a rest. | `cycles` (default 1), `duty_cycle` >0–1 (default .35), the lit fraction of each cycle. |
-| `melt` | Seeded, irregular advancing color front; completed pixels stay lit while each device is assimilated in order. | See below. |
+| `melt` | Seeded, irregular advancing color fronts; single or multiple origins and sequential, parallel or staggered devices. | See below. |
 
 For sweeps, softness 0 gives a sharp step; positive softness blends the new
 color into the existing frame. Chase width is the trailing distance; Orbit
@@ -80,7 +80,7 @@ Example (sequence effects excerpt):
 
 ## Melt: persistent color propagation
 
-Melt is not a chase. It starts at one exact address, grows outward through
+Melt is not a chase. In its original sequential configuration, it starts at one exact address, grows outward through
 adjacent pixels in that device, then begins the next named device only after
 every pixel in the previous device has been reached. Pixels already covered
 by the front remain illuminated. The leading edge can be brighter, darker
@@ -153,6 +153,102 @@ layers become visible again. The two example sequences demonstrate both
 behaviors. To retain color on only a subset of a logical zone, put direct
 device/pixel colors in the **final profile**, not in the sequence's
 top-level targets, which would mask the animation during playback.
+
+### Multi-origin and multi-device Melt
+
+Use the new `devices` array instead of the original `targets`, `start_pixel`,
+`entry_pixels` and `closed` fields. The original format remains supported
+unchanged, including its global sequential arrival spacing.
+
+```json5
+{
+  "type": "melt",
+  "propagation": "staggered",
+  "start": 0,
+  "duration": 16,
+  "leading_color": "#58E82A",
+  "trailing_color": "#004D05",
+  "settle_duration": 2,
+  "randomness": 0.5,
+  "persist": true,
+  "devices": [
+    {
+      "address": "wraith-ring.argb",
+      "start_pixels": [3, 11],
+      "closed_loop": true
+    },
+    {
+      "address": "aura00.argb",
+      "start_pixels": ["aura00.argb.05", "aura00.argb.24"],
+      "delay": 2,
+      "speed": 0.8,
+      "randomness": 0.7
+    }
+  ]
+}
+```
+
+| Propagation | Timing |
+| --- | --- |
+| `sequential` (default) | Process devices in list order; the next starts only after the previous is fully covered. Its delay adds a gap before that device. Earlier trailing pixels may still settle. |
+| `parallel` | The first origin on each device starts together. Devices progress independently and may finish at different times. Delays must be zero; use staggered for delayed starts. |
+| `staggered` | Each device begins at its own delay measured from effect start. Different devices may overlap. |
+
+Device objects require a unique enabled whole ARGB `address` (aliases are
+accepted). The following fields override or supplement the effect defaults:
+
+| Device field | Meaning |
+| --- | --- |
+| `start_pixel` / `start_pixels` | One origin or a nonempty list of distinct origins on this device. Use one-based integers or full padded pixel addresses. Default: pixel 1. Specify only one form. |
+| `closed_loop` | Boolean; first and last logical pixels are neighbors. Only enable on an intentionally circular path. |
+| `delay` | Nonnegative seconds; mode-specific as above. Default 0. |
+| `speed` | Positive relative propagation speed, default 1. Higher values receive less travel time per pixel. Timings are normalized to the fixed effect duration and are limited by frame-spacing requirements. |
+| `randomness`, `variation`, `seed` | Override the default front irregularity, leading-edge brightness variation and random seed. Default device seed is the global seed plus its zero-based list position. |
+| `edge_color` / `leading_color` | Override the leading-edge RGB. |
+| `color` / `trailing_color` | Override the settled RGB. |
+| `settle` / `settle_duration` | Override the positive settling time in seconds. |
+| `intensity` | Override overlay opacity (0–1). Holding Melt requires every device to have intensity 1. |
+
+At effect level, `effect: "melt"` is accepted as an alias for `type: "melt"`;
+`leading_color`, `trailing_color`, `settle_duration` and `persist` alias
+`edge_color`, `color`, `settle` and `hold`. Do not specify both spellings
+of a field. The default start is zero for the new format. A global trailing
+color is required; the other defaults are identical to the legacy format.
+Persistence is configured for the whole effect, not individual devices.
+
+Multiple origins on one device create independent advancing fronts on the
+same logical path. The first origin is introduced at the start, with other
+origins introduced one pixel at a time in the supplied order, rather than
+lighting all seeds in a single frame. Multi-source shortest paths compute
+each pixel's earliest arrival only once; colliding fronts never restart its
+settle transition. Within each device, subsequent arrivals are distinct and
+paced by the configured frame rate when the device's travel budget permits.
+Parallel and staggered devices may each introduce one new pixel in the same
+frame. Sequential devices also serialize arrivals across device boundaries.
+
+Sequential timing reserves the sum of delays and longest settling period
+before allocating the remaining travel budget. Parallel and staggered timing
+normalizes relative device speeds against their individual delay and settle
+deadlines; every device completes by the effect end. Impossible delay/settle
+combinations fail validation rather than silently dropping a device. A short
+travel budget or skipped hardware frames may still reveal multiple pixels in
+a frame: the fixed sequence duration always takes priority.
+
+Five optional demonstration sequences in both the Keystone and effect-library
+example sets exercise the modes and palettes:
+
+| Filename | Mode | Final behavior |
+| --- | --- | --- |
+| `melt-assimilation.json` | Parallel, green, multiple origins | Hold |
+| `melt-lava.json` | Staggered, amber/red | Temporary; returns to Day |
+| `melt-glaciation.json` | Parallel, ice blue with per-device palette and settle overrides | Hold |
+| `melt-reclamation.json` | Staggered, blue over an assimilated green background | Hold |
+| `melt-liquid-gold.json` | Sequential, warm gold | Hold |
+
+The Keystone demonstrations use the Wraith ring and selected Aura SDK
+channels, not pending physical strip or DIMM names. Their physical visibility
+and refresh rate still require on-device verification. Copy the matching
+profiles with the sequences; see the [examples guide](../examples/README.md).
 
 ## Composition and validation
 

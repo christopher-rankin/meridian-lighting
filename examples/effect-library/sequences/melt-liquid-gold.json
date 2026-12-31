@@ -1,0 +1,63 @@
+{
+  "title": "Liquid Gold \u2014 Multi-origin Melt",
+  "duration": 18,
+  "final_profile": "melt-liquid-gold",
+  "tracks": {
+    "first": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ],
+    "second": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ]
+  },
+  "effects": [
+    {
+      "type": "melt",
+      "propagation": "sequential",
+      "start": 0,
+      "duration": 16,
+      "leading_color": "#FFF0A4",
+      "trailing_color": "#A86A0B",
+      "settle_duration": 2,
+      "randomness": 0.5,
+      "variation": 0.12,
+      "seed": 47,
+      "persist": true,
+      "devices": [
+        {
+          "address": "first-strip",
+          "start_pixels": [
+            2,
+            6
+          ],
+          "speed": 1,
+          "randomness": 0.7,
+          "delay": 0
+        },
+        {
+          "address": "second-strip",
+          "start_pixels": [
+            2
+          ],
+          "speed": 0.78,
+          "randomness": 0.85,
+          "delay": 0.3
+        }
+      ]
+    }
+  ]
+}

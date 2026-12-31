@@ -1,0 +1,22 @@
+{
+  "first": [
+    4,
+    8,
+    24
+  ],
+  "second": [
+    4,
+    8,
+    24
+  ],
+  "targets": {
+    "first-strip": {
+      "effect": "direct",
+      "color": "#003B94"
+    },
+    "second-strip": {
+      "effect": "direct",
+      "color": "#003B94"
+    }
+  }
+}
