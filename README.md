@@ -173,11 +173,14 @@ meridian-lighting/
 ├── requirements.txt        # Pinned Python dependencies
 ├── .gitignore              # Excludes runtime data and host-specific configuration
 ├── systemd/                # Service templates and CLI launcher
+├── examples/               # Standalone configuration, profile and sequence samples
 ├── tests/                  # Automated offline and integration tests
 └── docs/                   # Keystone mapping, address/zone guides and release notes
 ```
 
 Copy `config/engine.example.json` to `config/engine.json` and customize the hardware selectors before use. The active file is intentionally ignored by Git; no private host configuration is included. The service deployment can be kept separate from the development checkout. Do not commit virtual environments, host-specific serial numbers, credentials, runtime sockets or logs.
+
+See [example configuration sets](examples/) for complete Keystone and generic-strip samples, including optional demonstration sequences. The examples are isolated from the runtime defaults and can be validated offline.
 
 ## Installation
 
@@ -653,7 +656,7 @@ python -m unittest discover -s tests -v
 
 This suite exercises engine configuration, JSON5 parsing (including duplicate-key rejection), logical zone/effect validation, overlap rejection, independent SDK zone/LED targeting, multi-controller pixel dispatch, legacy map compatibility, device aliases, padded pixel addresses, disabled endpoints, ordering, capability checks and composited target overrides, invalid sequence parameters, keyframe interpolation, daylight boundaries, sparkle rendering, device matching, mocked SDK playback and local command handling. It uses the sanitized example rather than requiring local hardware. The Unix-socket integration test skips only when socket creation is prohibited by the execution environment.
 
-Expanded addressing branch verification: **23 passed, 1 skipped** under Python 3.12, using the pinned dependencies. The skipped test requires Unix socket support. Real-controller testing was previously performed on v0.1.2; the current changes require final target-host qualification before being considered a stable hardware release.
+Expanded addressing branch verification: **24 passed, 1 skipped** under Python 3.12, using the pinned dependencies. The skipped test requires Unix socket support. Real-controller testing was previously performed on v0.1.2; the current changes require final target-host qualification before being considered a stable hardware release.
 
 ### Current limitations
 

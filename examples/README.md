@@ -1,0 +1,66 @@
+# Meridian Lighting example configurations
+
+These are self-contained example sets, deliberately separate from the default
+configuration and installed profiles/sequences. They are not activated automatically.
+
+| Folder | Purpose |
+| --- | --- |
+| [keystone](keystone/) | Sanitized reference hardware map, existing baseline profiles and sequences, and an additional green Assimilated profile/sequence demonstrating coordinated device and pixel keyframes, an alias, and sparkle. |
+| [generic-strip](generic-strip/) | Fictional two-zone controller example demonstrating configurable naming, individual pixels, aliases, reversed order, a disabled endpoint, whole-device overrides, and a center-out pixel sequence. |
+
+Each set uses the same layout: `config/engine.example.json`, `profiles/`
+and `sequences/`. Runtime engine configuration remains private and is never
+committed. Do not copy these examples over a working installation without
+backing it up and verifying hardware identifiers, SDK zone sizes, wiring,
+physical pixel order, and electrical limits.
+
+## Validate examples offline
+
+From the repository root, after installing the pinned requirements:
+
+```bash
+python -m unittest discover -s tests -p test_examples.py -v
+```
+
+This validates every profile, sequence, address and schedule in both example
+sets without connecting to OpenRGB or changing the active configuration.
+
+## Keystone example
+
+The reference config intentionally retains the pending DIMM slot names,
+Aura channel 5 and physical case-strip endpoint as disabled. The existing raw
+DIMM groups still operate. Local serials remain placeholders. The sample
+introduces the alias `cpu.ring` for `wraith-ring.argb` and demonstrates
+`cpu.ring.01` through `cpu.ring.15` without guessing physical orientation.
+
+The 24-second `assimilated` sequence starts from black, lights the first
+motherboard SDK LED, animates the ring in logical pixel order, lights both
+memory groups, and spreads illumination from the center of Aura SDK channel
+0. It settles into a subdued green `assimilated` profile. Aura channel 0
+is not assumed to be the factory case strip. Center-out motion uses explicit
+keyframes, not an unimplemented procedural effect. Room/Hue lighting is
+not supported by this release. The normal day/night schedule is unchanged.
+
+## Generic-strip example
+
+The fictitious controller has eight ARGB pixels and one separately controlled
+LED. Replace its selector and verify SDK zone sizes before any hardware use.
+The names `case.argb` and `the-q-continuum-case.light-strip` identify the same
+endpoint, and their pixel suffixes work identically. The strip is reversed;
+logical .01 resolves to the last physical SDK pixel. The spare endpoint is
+disabled, with no guessed wiring. The six-second `pixel-sweep` sequence
+illustrates center-out keyframes and a gold pixel 02 override atop a blue
+device color. Day and Night Watch use steady profiles; the sample sequence
+is not scheduled automatically.
+
+## Adapting a sample
+
+Work in a separate development or staging checkout. Choose one set, copy its
+engine template to that checkout's `config/engine.json`, and copy the matching
+profiles and sequences into their respective runtime directories (remove
+incompatible files from the staging copy only). Customize identifiers, counts,
+and pending endpoints; then run `meridian-lighting validate` before any
+controlled hardware test. Do not use fictitious mappings on a real controller.
+
+See [lighting addresses](../docs/lighting-addresses.md) and
+[zone configuration](../docs/zone-configuration.md) for the full schema.
