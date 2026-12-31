@@ -90,3 +90,11 @@ either channel is not assumed.
 All five themed demos now include multi-stage energy trails. Glaciation mixes
 time and pixel-based trails on separate devices; Lava demonstrates timed
 exponential cooling, and Reclamation uses a pixel-width decay.
+
+### Keystone Rapid Assimilation staging variant
+
+The `keystone/staging/prepare_rapid_assimilation.py` helper creates an
+isolated copy of an existing locally tuned eight-second full-system scene.
+It needs the staging checkout's actual mapping and scene; it deliberately
+does not enable pending hardware in the sanitized example. See the
+[procedural effects guide](../docs/procedural-effects.md#keystone-repeat-the-eight-second-staging-test).

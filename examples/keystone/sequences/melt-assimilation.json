@@ -57,6 +57,7 @@
   "effects": [
     {
       "type": "melt",
+      "isolate": true,
       "propagation": "parallel",
       "start": 0,
       "duration": 16,

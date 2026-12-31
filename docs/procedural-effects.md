@@ -338,6 +338,32 @@ From lowest to highest precedence:
 4. Direct whole-device sequence target tracks.
 5. Direct individual-pixel sequence target tracks.
 
+### Isolated Melt: no premature zone-wide illumination
+
+Set `"isolate": true` on a Melt effect to reserve its physical pixel locations
+from sequence time zero. Before their first arrival they retain their zone's
+time-zero keyframe color (not the live hardware color). After arrival they
+use that same fixed background for blending, and an opaque holding Melt
+keeps its exact settled colors. Other pixels in the same zone still follow
+the normal keyframes. A delayed device remains at its initial color until
+its own arrivals; a temporary Melt releases its reservation at its end.
+
+Isolation rejects any overlapping direct target, sparkle zone or other
+procedural effect in the same sequence, including aliases mapping to the
+same SDK LED. Use disjoint device/pixel tracks for independent transitions.
+The restriction covers the entire sequence, even disjoint time windows.
+This prevents accidental masking or relighting without changing the
+existing precedence contract for non-isolated effects. The default is
+`false` for backward compatibility. Multi-origin arrival times and energy
+trail clocks are unchanged, including the fixed duration deadline.
+
+An animated zone track can otherwise make not-yet-reached pixels briefly
+appear assimilated before the real front arrives. This is distinct from
+a pixel actually receiving a second arrival; the shortest-path scheduler
+assigns exactly one arrival per pixel. If apparent repeats remain with
+isolation, verify the physical strip length and SDK-to-physical pixel
+mapping before changing the timing algorithm.
+
 All samples for a frame are composed before hardware writes; direct
 overrides retain their existing priority. Unknown fields, invalid timing
 and colors, overlapping target addresses, unknown/disabled addresses and
@@ -352,3 +378,40 @@ The examples have fictitious or reference SDK maps; they do not verify
 physical orientation, actual illuminated strip lengths, the Wraith logo,
 or pending DIMM/case-strip assignments. No Hue/network lighting support
 is included. Verify on real hardware before accepting or deploying.
+
+### Keystone: repeat the eight-second staging test
+
+From the existing **staging** checkout containing the locally tuned full
+`rapid-assimilation` sequence and its associated profile and engine.json:
+
+```sh
+.venv/bin/python examples/keystone/staging/prepare_rapid_assimilation.py
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python src/engine.py validate
+```
+
+The helper validates all twelve configured Melt targets (including the
+four enabled DIMM endpoints, Aura indices 00–04 and motherboard ARGB),
+the eight-second duration and full dark-green final profile. It writes
+`sequences/rapid-assimilation-continuous.json` without modifying the
+original scene, profile, private mapping, or per-device origins and
+speeds. It refuses to overwrite a different existing file. The original
+zone tracks are retained for the six non-Melt SDK positions, while the
+Melt pixels are isolated. No physical DIMM ordering, strip length or
+additional Aura channel is inferred or enabled.
+
+For a hardware test, stop the production Meridian Lighting service
+temporarily to avoid two writers, leave OpenRGB running, run the staging
+engine in the foreground, and restore the service afterward:
+
+```sh
+(
+  set -e
+  trap 'sudo systemctl start meridian-lighting.service' EXIT
+  sudo systemctl stop meridian-lighting.service
+  .venv/bin/python src/engine.py test rapid-assimilation-continuous
+  sleep 4
+)
+```
+
+This is a staging test only, not an installation or deployment.

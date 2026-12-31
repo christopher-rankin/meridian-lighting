@@ -28,7 +28,7 @@ OPTIONS = {
     "wave": {"cycles", "wavelength", "minimum", "reverse", "end_color"},
     "pulse": {"cycles", "duty_cycle"},
     "melt": {"start_pixel", "edge_color", "settle", "randomness", "variation",
-             "seed", "hold", "closed", "entry_pixels", "propagation", "devices", "trail"},
+             "seed", "hold", "closed", "entry_pixels", "propagation", "devices", "trail", "isolate"},
 }
 
 
@@ -327,6 +327,9 @@ class ProceduralEffect:
         if type(self.reverse) is not bool:
             raise ValueError("Effect reverse must be boolean")
         self.hold = False
+        self.isolate = config.get("isolate", False)
+        if type(self.isolate) is not bool:
+            raise ValueError("Melt isolate must be boolean")
         if "cycles" in OPTIONS[self.kind]:
             self.cycles = number(config.get("cycles", 1), "effect cycles", positive=True)
         if "minimum" in OPTIONS[self.kind]:

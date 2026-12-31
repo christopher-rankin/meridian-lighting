@@ -464,12 +464,16 @@ def load_sequence(name):
         if type(effect.get("max_per_zone")) is not int or effect["max_per_zone"] < 1:
             raise ValueError("Invalid sparkle limit")
 
+    validate_melt_isolation(procedural, effect_groups, end_patches)
+
     # A holding Melt may intentionally supply the final color rather than the
     # base keyframe. Compare the actual composed terminal frame to the profile.
     # Without a holding effect, retain the historical strict keyframe contract.
     backgrounds = {group: keyframe_color(frames, duration)
                    for group, frames in sequence["tracks"].items()}
-    terminal = procedural_frames(procedural, duration, backgrounds, {})
+    initial = {group: keyframe_color(frames, 0)
+               for group, frames in sequence["tracks"].items()}
+    terminal = procedural_frames(procedural, duration, backgrounds, {}, initial=initial)
     for group, background in backgrounds.items():
         if group not in terminal and background != final_profile[group]:
             raise ValueError(f"Final keyframe/profile mismatch: {group}")
@@ -485,9 +489,37 @@ def load_sequence(name):
     return sequence
 
 
-def procedural_frames(effects, elapsed, backgrounds, frames):
-    """Layer procedural effects over backgrounds/legacy sparkle in declaration order."""
+def validate_melt_isolation(effects, sparkle_groups, patches):
+    """Reserve isolated physical slots for a single Melt for this sequence.
+
+    Direct overrides and other effects continue to have their documented
+    precedence for ordinary Melt. Reject conflicting configurations rather
+    than silently hiding a track or reigniting an isolated pixel.
+    """
     for effect in effects:
+        if not effect.isolate:
+            continue
+        reserved = set(effect.locations)
+        if any(group in sparkle_groups or index in patches.get(group, {})
+               for group, index in reserved):
+            raise ValueError("Isolated Melt overlaps a sparkle or direct target")
+        if any(other is not effect and reserved.intersection(other.locations)
+               for other in effects):
+            raise ValueError("Isolated Melt overlaps another procedural effect")
+
+
+def procedural_frames(effects, elapsed, backgrounds, frames, *, initial=None):
+    """Compose overlays; isolated Melt uses the sequence's time-zero base."""
+    for effect in effects:
+        if effect.isolate and (effect.hold or elapsed < effect.start + effect.duration):
+            if initial is None:
+                raise ValueError("Isolated Melt requires initial zone colors")
+            # Also reserve pixels before the effect's start, including delayed
+            # devices. No zone flash can pre-illuminate a future Melt target.
+            for group, index in effect.locations:
+                if group not in frames:
+                    frames[group] = [backgrounds[group]] * sum(PIXEL_LAYOUTS[group])
+                frames[group][index] = initial[group]
         for group, index, rgb, opacity in effect.render(elapsed):
             if group not in frames:
                 frames[group] = [backgrounds[group]] * sum(PIXEL_LAYOUTS[group])
@@ -915,6 +947,8 @@ class LightingEngine:
                     "maintaining sequence duration may reveal multiple pixels per frame")
 
         self.profile = None
+        initial = {group: keyframe_color(frames, 0)
+                   for group, frames in sequence["tracks"].items()}
 
         def frame(elapsed):
             patches = address_patches(overrides, elapsed)
@@ -922,7 +956,7 @@ class LightingEngine:
                            for group, frames in sequence["tracks"].items()}
             pixels = {group: effect.render(elapsed, backgrounds[group])
                       for group, effect in effects.items() if effect.active(elapsed)}
-            procedural_frames(procedural, elapsed, backgrounds, pixels)
+            procedural_frames(procedural, elapsed, backgrounds, pixels, initial=initial)
             for group, background in backgrounds.items():
                 self.render_group(group, background, patches.get(group), pixels.get(group))
 

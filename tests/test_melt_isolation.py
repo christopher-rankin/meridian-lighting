@@ -1,0 +1,177 @@
+"""Regression coverage for Melt ownership at the composed SDK-frame level."""
+import copy
+import io
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from unittest.mock import patch
+
+from src import engine
+from src.effects import ProceduralEffect
+from examples.keystone.staging.prepare_rapid_assimilation import prepare
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class MeltIsolationTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        shutil.copytree(ROOT / "examples/keystone", self.root, dirs_exist_ok=True)
+        ctx = patch.object(engine, "ROOT", self.root)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        cfg = engine.read_json(self.root / "config/engine.example.json")
+        # Synthetic fixture mirrors the staging SDK shape; not a claim about
+        # physical DIMM slot order or strip length.
+        for i, controller in enumerate(("dimm-71", "dimm-72", "dimm-73", "dimm-70"), 1):
+            cfg["devices"][f"dimm{i:02d}"].update(
+                enabled=True, mapping={"controller":controller, "sdk_zone":0})
+        cfg["devices"]["motherboard-argb1"]["aliases"] = ["case.argb"]
+        del cfg["devices"]["case-strip"]
+        self.write("config/engine.json", cfg)
+        engine.configure()
+        source = engine.read_json(self.root / "sequences/melt-assimilation.json")
+        source.update(duration=8, final_profile="rapid-assimilation")
+        effect = source["effects"][0]
+        effect.pop("isolate", None)
+        effect.update(duration=8, settle_duration=1, trailing_color="#000800")
+        effect["trail"] = [
+            {"color":"#58E82A","pixels":1},
+            {"color":"#147224","pixels":3,"hold":1,"transition":"smooth"},
+            {"color":"#000800","pixels":5,"transition":"smooth"},
+        ]
+        effect["devices"].extend(
+            [{"address":f"aura{i:02d}.argb","start_pixels":[10,21]} for i in range(2,5)]
+            + [{"address":f"dimm{i:02d}.argb","start_pixels":[3]} for i in range(1,5)]
+            + [{"address":"wraith-fan.argb","start_pixel":1},
+               {"address":"case.argb","start_pixels":[10,21]}])
+        for group, frames in source["tracks"].items():
+            original = frames[0][1]
+            source["tracks"][group] = [[0,original],[1.6,original],
+                                       [2.4,[88,232,42]],[3.2,[20,114,36]],[8,[0,8,0]]]
+        self.write("sequences/rapid-assimilation.json", source)
+        self.write("profiles/rapid-assimilation.json", {g:[0,8,0] for g in engine.GROUPS})
+        self.source = source
+
+    def write(self, path, value):
+        (self.root / path).write_text(json.dumps(value))
+
+    def compile(self, cfg):
+        return ProceduralEffect(cfg, 8, engine.PIXEL_LAYOUTS, engine.ADDRESSES, fps=30)
+
+    def test_full_staging_sequence_isolates_and_never_reignites(self):
+        with redirect_stdout(io.StringIO()):
+            path = prepare(self.root)
+            self.assertEqual(prepare(self.root), path)
+        scene = engine.read_json(path)
+        self.assertEqual(scene["tracks"], self.source["tracks"])
+        self.assertEqual(scene["final_profile"], self.source["final_profile"])
+        self.assertEqual({k:v for k,v in scene["effects"][0].items() if k!="isolate"},
+                         self.source["effects"][0])
+        self.assertEqual(engine.read_json(self.root/"sequences/rapid-assimilation.json"), self.source)
+        effect = self.compile(scene["effects"][0])
+        baseline = self.compile(self.source["effects"][0])
+        self.assertEqual(effect.arrivals, baseline.arrivals)
+        self.assertEqual(effect.edge_colors, baseline.edge_colors)
+        self.assertEqual(len(effect.locations),216)
+        initial = {g:tuple(f[0][1]) for g,f in scene["tracks"].items()}
+        t = 2.4
+        backgrounds = {g:engine.keyframe_color(f,t) for g,f in scene["tracks"].items()}
+        old = engine.procedural_frames([baseline], t, backgrounds, {})
+        new = engine.procedural_frames([effect], t, backgrounds, {}, initial=initial)
+        future = [(g,i) for (g,i),arrival in zip(effect.locations,effect.arrivals)
+                  if arrival>t and g=="ambient"]
+        self.assertTrue(future)
+        for group,index in future:
+            self.assertEqual(old[group][index], (88,232,42))
+            self.assertEqual(new[group][index], initial[group])
+        # Exercise the actual play callback and outgoing pixel frames at each
+        # 30 FPS tick. Direct targets on other LEDs remain independent.
+        scene["targets"] = {"wraith-logo.argb":{"effect":"direct","track":[
+            [0,[30,62,92]],[2.4,[88,232,42]],[8,[0,8,0]]]}}
+        self.write("sequences/rapid-assimilation-continuous.json",scene)
+        instance = engine.LightingEngine.__new__(engine.LightingEngine)
+        instance.last, instance.current = {}, {}
+        output = {}
+        previous = {}
+        settled = set()
+        arrivals = dict(zip(effect.locations,effect.arrivals))
+        samples = []
+        def pixels(group, colors, background):
+            output[group] = tuple(colors)
+        def clock(duration, callback):
+            self.assertEqual(duration,8)
+            for tick in range(241):
+                elapsed = tick / 30
+                callback(elapsed)
+                for key,arrival in arrivals.items():
+                    group,index=key
+                    rgb=output[group][index]
+                    if elapsed<arrival:
+                        self.assertEqual(rgb,initial[group])
+                    elif key in previous:
+                        self.assertTrue(all(a<=b for a,b in zip(rgb,previous[key])),
+                                        (key,elapsed,rgb,previous[key]))
+                    if key in settled:
+                        self.assertEqual(rgb,(0,8,0))
+                    if elapsed>=arrival:
+                        previous[key]=rgb
+                        if rgb==(0,8,0):
+                            settled.add(key)
+                if tick==72:
+                    samples.append(output["wraith"][0])
+                    self.assertEqual(output["motherboard"][0], (88,232,42))
+            self.assertEqual(len(settled),216)
+            self.assertEqual(sum(len(colors) for colors in output.values()),222)
+            self.assertTrue(all(rgb==(0,8,0) for colors in output.values() for rgb in colors))
+        with patch.object(instance,"pixels",side_effect=pixels), \
+             patch.object(instance,"apply_profile") as final, \
+             patch.object(engine,"run_clock",side_effect=clock), redirect_stdout(io.StringIO()):
+            instance.play("rapid-assimilation-continuous")
+        self.assertEqual(samples,[(88,232,42)])
+        final.assert_called_once_with("rapid-assimilation")
+
+    def test_rejects_overlapping_layers_by_physical_location(self):
+        cfg = copy.deepcopy(self.source["effects"][0])
+        cfg["isolate"] = True
+        effect = self.compile(cfg)
+        for address in ("case.argb.01","motherboard.argb.01","cpu.ring.05"):
+            patches=engine.address_patches(engine.target_tracks(
+                {address:{"effect":"direct","color":"#FFFFFF"}}),0)
+            with self.subTest(address=address), self.assertRaisesRegex(ValueError,"Isolated Melt overlaps"):
+                engine.validate_melt_isolation([effect],set(),patches)
+        with self.assertRaisesRegex(ValueError,"Isolated Melt overlaps"):
+            engine.validate_melt_isolation([effect],{"ambient"},{})
+        overlay=self.compile({"type":"pulse","targets":["case.argb.02"],"start":2,
+                              "duration":2,"color":"#FFFFFF"})
+        with self.assertRaisesRegex(ValueError,"Isolated Melt overlaps"):
+            engine.validate_melt_isolation([effect,overlay],set(),{})
+        # Sequence validation, not just the helper, rejects an alias overlap.
+        scene=copy.deepcopy(self.source)
+        scene["effects"][0]["isolate"]=True
+        scene["targets"]={"case.argb.01":{"effect":"direct","color":"#000800"}}
+        self.write("sequences/conflict.json",scene)
+        with self.assertRaisesRegex(ValueError,"Isolated Melt overlaps"):
+            engine.load_sequence("conflict")
+
+    def test_temporary_release_and_delayed_start(self):
+        cfg={"type":"melt","devices":[{"address":"aura00.argb","start_pixels":[1,30],
+                                     "delay":0.5}],
+             "propagation":"staggered","start":1,"duration":5,"color":"#000800",
+             "settle":1,"isolate":True,"hold":False,"intensity":0.5}
+        effect=self.compile(cfg)
+        initial={g:(0,0,0) for g in engine.GROUPS}
+        backgrounds={g:(100,100,100) for g in engine.GROUPS}
+        for t in (0,0.9,1,1.49):
+            pixels=engine.procedural_frames([effect],t,backgrounds,{},initial=initial)
+            self.assertEqual(pixels["ambient"][:30],[(0,0,0)]*30)
+            self.assertEqual(pixels["ambient"][30:],[(100,100,100)]*120)
+        self.assertEqual(engine.procedural_frames([effect],6,backgrounds,{},initial=initial),{})
+        cfg["isolate"]="true"
+        with self.assertRaisesRegex(ValueError,"isolate must be boolean"):
+            self.compile(cfg)
