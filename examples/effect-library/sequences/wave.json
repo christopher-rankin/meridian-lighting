@@ -1,0 +1,42 @@
+{
+  "title": "Wave",
+  "duration": 6,
+  "final_profile": "day",
+  "tracks": {
+    "first": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ],
+    "second": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ]
+  },
+  "effects": [
+    {
+      "type": "wave",
+      "targets": [
+        "first-strip",
+        "second-strip"
+      ],
+      "start": 0,
+      "duration": 6,
+      "color": "#62D6FF",
+      "wavelength": 6,
+      "cycles": 2,
+      "end_color": "#142040"
+    }
+  ]
+}

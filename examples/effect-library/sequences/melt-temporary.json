@@ -1,0 +1,49 @@
+{
+  "title": "Melt \u2014 temporary assimilation",
+  "duration": 12,
+  "final_profile": "day",
+  "tracks": {
+    "first": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ],
+    "second": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ]
+  },
+  "effects": [
+    {
+      "type": "melt",
+      "targets": [
+        "first-strip",
+        "second-strip"
+      ],
+      "start_pixel": "first-strip.04",
+      "entry_pixels": [
+        "second-strip.03"
+      ],
+      "start": 0,
+      "duration": 10,
+      "color": "#006414",
+      "edge_color": "#6BFF30",
+      "settle": 2,
+      "seed": 47,
+      "randomness": 0.8,
+      "variation": 0.12,
+      "hold": false
+    }
+  ]
+}

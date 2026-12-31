@@ -1,0 +1,41 @@
+{
+  "title": "Pulse",
+  "duration": 6,
+  "final_profile": "day",
+  "tracks": {
+    "first": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ],
+    "second": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ]
+  },
+  "effects": [
+    {
+      "type": "pulse",
+      "targets": [
+        "first-strip",
+        "second-strip"
+      ],
+      "start": 0,
+      "duration": 6,
+      "color": "#62D6FF",
+      "cycles": 3,
+      "duty_cycle": 0.4
+    }
+  ]
+}

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ExampleTests(unittest.TestCase):
     def test_example_sets_validate_offline(self):
-        for name in ("keystone", "generic-strip"):
+        for name in ("keystone", "generic-strip", "effect-library"):
             with self.subTest(example=name):
                 example = ROOT / "examples" / name
                 with patch.object(engine, "ROOT", example), patch.object(
@@ -26,9 +26,13 @@ class ExampleTests(unittest.TestCase):
                         self.assertEqual(engine.load_sequence("assimilated")["final_profile"], "assimilated")
                         self.assertEqual(engine.ADDRESSES.resolve("cpu.ring.15").identity,
                                          engine.ADDRESSES.resolve("wraith-ring.argb.15").identity)
-                    else:
+                        self.assertEqual(engine.load_sequence("melt-demo")["final_profile"], "melt-demo")
+                    elif name == "generic-strip":
                         self.assertEqual(engine.ADDRESSES.resolve("case.argb.01").keys,
                                          (("demo-controller", 0, 7),))
                         self.assertEqual(engine.load_sequence("pixel-sweep")["final_profile"], "day")
                         with self.assertRaisesRegex(ValueError, "Disabled"):
                             engine.ADDRESSES.resolve("spare.argb")
+                    else:
+                        self.assertEqual(engine.load_sequence("melt")["final_profile"], "assimilated")
+                        self.assertEqual(engine.load_sequence("melt-temporary")["final_profile"], "day")

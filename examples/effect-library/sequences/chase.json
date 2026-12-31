@@ -1,0 +1,41 @@
+{
+  "title": "Chase",
+  "duration": 6,
+  "final_profile": "day",
+  "tracks": {
+    "first": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ],
+    "second": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ]
+  },
+  "effects": [
+    {
+      "type": "chase",
+      "targets": [
+        "first-strip",
+        "second-strip"
+      ],
+      "start": 0,
+      "duration": 6,
+      "color": "#62D6FF",
+      "width": 4,
+      "cycles": 2
+    }
+  ]
+}

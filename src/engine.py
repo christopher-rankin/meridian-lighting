@@ -25,8 +25,10 @@ from openrgb.utils import ModeColors, RGBColor
 
 if __package__:
     from .addressing import AddressBook
+    from .effects import ProceduralEffect
 else:
     from addressing import AddressBook
+    from effects import ProceduralEffect
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -400,34 +402,23 @@ def load_sequence(name):
 
             previous = timestamp
 
-        if tuple(frames[-1][1]) != final_profile[group]:
-            raise ValueError(
-                f"Final keyframe/profile mismatch: {group}"
-            )
-
     overrides = target_tracks(sequence.get("targets", {}), duration)
     end_patches = address_patches(overrides, duration)
-    for group in set(end_patches) | set(final_patches):
-        expected = final_patches.get(group, {})
-        actual = end_patches.get(group, {})
-        for index in set(expected) | set(actual):
-            if expected.get(index, final_profile[group]) != actual.get(index, final_profile[group]):
-                raise ValueError(f"Final address target/profile mismatch: {group} LED {index + 1}")
-
     effect_groups = set()
+    procedural = []
 
     effects = sequence.get("effects", [])
     if not isinstance(effects, list):
         raise ValueError("Effects must be a list")
     for effect in effects:
-        if not isinstance(effect, dict) or not isinstance(effect.get("group"), str):
+        if not isinstance(effect, dict):
             raise ValueError("Invalid effect")
-        group = effect["group"]
-
         if effect.get("type") != "sparkle":
-            raise ValueError(
-                f"Unknown effect: {effect.get('type')}"
-            )
+            procedural.append(ProceduralEffect(effect, duration, PIXEL_LAYOUTS, ADDRESSES))
+            continue
+        if not isinstance(effect.get("group"), str):
+            raise ValueError("Invalid sparkle group")
+        group = effect["group"]
 
         if group not in PIXEL_LAYOUTS:
             raise ValueError(
@@ -470,7 +461,35 @@ def load_sequence(name):
         if type(effect.get("max_per_zone")) is not int or effect["max_per_zone"] < 1:
             raise ValueError("Invalid sparkle limit")
 
+    # A holding Melt may intentionally supply the final color rather than the
+    # base keyframe. Compare the actual composed terminal frame to the profile.
+    # Without a holding effect, retain the historical strict keyframe contract.
+    backgrounds = {group: keyframe_color(frames, duration)
+                   for group, frames in sequence["tracks"].items()}
+    terminal = procedural_frames(procedural, duration, backgrounds, {})
+    for group, background in backgrounds.items():
+        if group not in terminal and background != final_profile[group]:
+            raise ValueError(f"Final keyframe/profile mismatch: {group}")
+        actual = terminal.get(group)
+        actual_patches = end_patches.get(group, {})
+        expected = final_patches.get(group, {})
+        indices = range(len(actual)) if actual is not None else set(expected) | set(actual_patches)
+        for index in indices:
+            existing = actual[index] if actual is not None else background
+            if expected.get(index, final_profile[group]) != actual_patches.get(index, existing):
+                raise ValueError(f"Final address target/profile mismatch: {group} LED {index + 1}")
+
     return sequence
+
+
+def procedural_frames(effects, elapsed, backgrounds, frames):
+    """Layer procedural effects over backgrounds/legacy sparkle in declaration order."""
+    for effect in effects:
+        for group, index, rgb, opacity in effect.render(elapsed):
+            if group not in frames:
+                frames[group] = [backgrounds[group]] * sum(PIXEL_LAYOUTS[group])
+            frames[group][index] = blend(frames[group][index], rgb, opacity)
+    return frames
 
 
 def blend(start, end, progress):
@@ -875,7 +894,12 @@ class LightingEngine:
                 PIXEL_LAYOUTS[effect["group"]]
             )
             for effect in sequence.get("effects", [])
+            if effect["type"] == "sparkle"
         }
+        procedural = [
+            ProceduralEffect(effect, sequence["duration"], PIXEL_LAYOUTS, ADDRESSES)
+            for effect in sequence.get("effects", []) if effect["type"] != "sparkle"
+        ]
 
         log(
             f"Playing {sequence['title']} "
@@ -886,11 +910,13 @@ class LightingEngine:
 
         def frame(elapsed):
             patches = address_patches(overrides, elapsed)
-            for group, frames in sequence["tracks"].items():
-                background = keyframe_color(frames, elapsed)
-                effect = effects.get(group)
-                pixels = effect.render(elapsed, background) if effect and effect.active(elapsed) else None
-                self.render_group(group, background, patches.get(group), pixels)
+            backgrounds = {group: keyframe_color(frames, elapsed)
+                           for group, frames in sequence["tracks"].items()}
+            pixels = {group: effect.render(elapsed, backgrounds[group])
+                      for group, effect in effects.items() if effect.active(elapsed)}
+            procedural_frames(procedural, elapsed, backgrounds, pixels)
+            for group, background in backgrounds.items():
+                self.render_group(group, background, patches.get(group), pixels.get(group))
 
         try:
             run_clock(

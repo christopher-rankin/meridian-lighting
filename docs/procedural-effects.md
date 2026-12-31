@@ -1,0 +1,164 @@
+# Procedural lighting effects
+
+The engine generates effects in software using the same monotonic sequence
+clock as the RGB keyframes. No controller-specific effect modes are required:
+all hardware remains in Direct mode. Compose several effects into a sequence
+without writing Python or enumerating individual pixel keyframes.
+
+The [effect library](../examples/effect-library/) provides a complete
+fictional two-device configuration, four resting profiles, and twelve
+ready-to-validate sequence files. The [Keystone example](../examples/keystone/)
+also includes an optional ring-to-Aura Melt demo; no changes to the
+production hardware map or existing sequences are needed.
+
+## Common fields
+
+Add an object to a sequence's optional `effects` array. All eleven types below
+use these common fields. Existing `sparkle` objects retain their original
+schema; `direct` remains the baseline zone/device effect.
+
+| Field | Meaning |
+| --- | --- |
+| `type` | Effect name from the catalog below. |
+| `group` | A logical zone with a known pixel layout. Its configured member order defines the effect's pixel order. |
+| `targets` | Alternative to group: a nonempty ordered list of enabled whole-device or individual pixel addresses; aliases work. Never list the same physical light twice. |
+| `start` | Required start time in seconds relative to the sequence. Nonnegative. |
+| `duration` | Required positive duration in seconds. Start + duration must fit within the sequence. |
+| `color` | Required RGB triplet or hex `#RRGGBB`. For Melt this is the settled/trailing color. |
+| `intensity` | Optional opacity, 0–1, default 1. The effect blends over the current background (or preceding layer). |
+| `reverse` | Optional boolean for chase, orbit, scanner, gradient, propagation and wave; reverses the ordered pixels, not the hardware map. |
+
+Use exactly one of `group` and `targets`. All group effects require known SDK
+pixel lengths and usable per-LED Direct support. Addresses follow the
+[logical address guide](lighting-addresses.md), including explicit pixel order
+or reversal configured for each device. An effects target list is independent
+of the sequence's top-level `targets` object (direct overrides).
+
+All effects are active from start inclusive until start + duration exclusive.
+They normally reveal the underlying layer again when their window ends.
+Holding Melt is the exception. For smooth scene transitions, coordinate the
+background keyframes and final profile with the effect's end. Fractional
+cycle counts are allowed; a new cycle starts when the preceding one ends.
+
+## Effect catalog
+
+| Type | Behavior | Additional fields (optional unless marked required) |
+| --- | --- | --- |
+| `center-out` | Color expands from the central pixel(s) toward both ends; already covered pixels stay lit during the window. | `softness` 0–1 (default .15): fraction of the sweep spent blending the front. |
+| `ends-in` | Both outer ends light and expand inward to the center. | `softness` as above. |
+| `chase` | Moving head with a smoothly fading tail. Pixels left behind return to the underlying color; the head jumps back to the start each cycle. | `width` positive pixels (default 3), `cycles` positive (default 1), `reverse`. |
+| `orbit` | Moving highlight on a circular logical path, wrapping smoothly from last to first. | `width` positive pixels (default 3), `cycles` positive (default 1), `reverse`. |
+| `breathing` | Entire selection brightens and dims together with a smooth cosine envelope. | `cycles` (default 1), `minimum` 0–1 (default 0), the lowest relative opacity. |
+| `gradient` | Static smooth spatial blend between two colors. | `end_color` required, `reverse`. |
+| `wave` | Traveling sinusoidal brightness or two-color wave across the selection. | `cycles` (default 1), `wavelength` positive pixels (default selection length), `minimum` 0–1 (default 0), optional `end_color`, `reverse`. Without end_color, blends over background. |
+| `scanner` | Highlight sweeps from one end to the other and returns. | `width` positive pixels (default 3), `cycles` (default 1, one round trip), `reverse`. |
+| `propagation` | A single smooth advancing front fills the selection in order. | `softness` 0–1 (default .15), `reverse`. |
+| `pulse` | All selected pixels flash together with a smooth rise and fall followed by a rest. | `cycles` (default 1), `duty_cycle` >0–1 (default .35), the lit fraction of each cycle. |
+| `melt` | Seeded, irregular advancing color front; completed pixels stay lit while each device is assimilated in order. | See below. |
+
+For sweeps, softness 0 gives a sharp step; positive softness blends the new
+color into the existing frame. Chase width is the trailing distance; Orbit
+and Scanner width is the radius of the highlight. These are logical pixels,
+not dimensions in centimeters. For a circular path, Orbit wraps the selected
+list; it does not assert that the actual hardware forms a circle.
+
+Example (sequence effects excerpt):
+
+```json5
+"effects": [
+  {
+    "type": "center-out", "targets": ["first-strip"],
+    "start": 0, "duration": 4, "color": "#33AADD", "softness": 0.2
+  },
+  {
+    "type": "scanner", "targets": ["second-strip"],
+    "start": 4, "duration": 6, "color": "#FF3311",
+    "width": 3, "cycles": 2
+  }
+]
+```
+
+## Melt: persistent color propagation
+
+Melt is not a chase. It starts at one exact address, grows outward through
+adjacent pixels in that device, then begins the next named device only after
+every pixel in the previous device has been reached. Pixels already covered
+by the front remain illuminated. The leading edge can be brighter, darker
+or a different hue, then eases into the configured trailing color. Different
+edge travel times and shades make the front organic rather than a uniform
+sweep. Randomness is seeded and independent of dropped frames or FPS.
+
+```json5
+{
+  "type": "melt",
+  "targets": ["first-strip", "second-strip"],
+  "start_pixel": "first-strip.04",
+  "entry_pixels": ["second-strip.03"],
+  "start": 0,
+  "duration": 10,
+  "color": "#006414",
+  "edge_color": "#6BFF30",
+  "settle": 2,
+  "randomness": 0.8,
+  "variation": 0.12,
+  "seed": 47,
+  "hold": true
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `targets` | Required ordered list of distinct **whole enabled ARGB devices**. No logical-group or single-pixel entries. Put the starting device first. |
+| `start_pixel` | Required one-based padded individual pixel address on the first listed device, using its primary name or alias. It lights in the exact edge color at the start. |
+| `entry_pixels` | Optional list specifying a single entry pixel on any subsequent device. Defaults to that device's logical pixel 01. |
+| `closed` | Optional list of target whole-device addresses whose first and last pixels should be adjacent, e.g. a physically verified ring. The default is an open strip. |
+| `color` | Required trailing color, exact once settled at full intensity. |
+| `edge_color` | Leading-edge color, defaults to color. |
+| `settle` | Seconds for each newly reached pixel to ease from edge to trail. Positive and less than duration; defaults to duration / 4. |
+| `randomness` | 0–1, default .5. Zero makes adjacent steps uniform. Higher values produce more unequal rates. |
+| `variation` | 0–1, default 0. Random per-pixel leading-edge brightness variation (clamped RGB); the original seed stays exact and the settled trail is uniform. |
+| `seed` | Integer random seed, default 0. Change it for another reproducible pattern. |
+| `hold` | Boolean, default false. With false, the overlay ends at its scheduled end. With true, the trail stays through the rest of the sequence; the final profile must match the actual composed terminal colors. Holding requires intensity 1. |
+
+The total travel time is normalized so the last pixel is reached at
+duration minus settle; by the end all pixels have converged to color.
+A new device starts only after the previous one is fully covered, although
+the previous device's last pixels may still be settling. Within each device,
+Melt propagates in both directions from its entry pixel using logical pixel
+order; explicit closed rings wrap across their seam. Cross-device ordering
+is defined solely by the list, never inferred from physical proximity.
+
+With hold true, choose a matching final profile to keep the assimilated
+color after playback, until another profile, sequence, or scheduled
+transition takes over. This is not a permanent override of the day/night
+schedule. With hold false, the effect is temporary, and at its end the lower
+layers become visible again. The two example sequences demonstrate both
+behaviors. To retain color on only a subset of a logical zone, put direct
+device/pixel colors in the **final profile**, not in the sequence's
+top-level targets, which would mask the animation during playback.
+
+## Composition and validation
+
+From lowest to highest precedence:
+
+1. Baseline zone RGB keyframe.
+2. Legacy sparkle overlay, if active.
+3. Procedural effects in the order listed (later overlapping samples blend
+   over earlier samples).
+4. Direct whole-device sequence target tracks.
+5. Direct individual-pixel sequence target tracks.
+
+All samples for a frame are composed before hardware writes; direct
+overrides retain their existing priority. Unknown fields, invalid timing
+and colors, overlapping target addresses, unknown/disabled addresses and
+unsized zones fail offline validation. Holding Melt's composed terminal
+frame must match the final profile, including direct device/pixel colors.
+For sequences without a holding effect, the existing terminal keyframe
+and direct-target checks remain unchanged. Existing profile schemas,
+schedules, sparkle behavior and legacy mappings are supported.
+
+Run `meridian-lighting validate` in a staging checkout before hardware use.
+The examples have fictitious or reference SDK maps; they do not verify
+physical orientation, actual illuminated strip lengths, the Wraith logo,
+or pending DIMM/case-strip assignments. No Hue/network lighting support
+is included. Verify on real hardware before accepting or deploying.

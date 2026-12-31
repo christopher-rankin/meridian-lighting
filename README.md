@@ -35,7 +35,7 @@ The goal is to make lighting sequences **data, not code**. New sequences using t
 | Smooth transitions | Cosine-eased RGB interpolation between timed keyframes. |
 | Configurable lighting addresses | User-defined device names, aliases and one-based ARGB pixel addresses; direct device and pixel overrides. |
 | Configurable logical lighting zones | Assign entire controllers, individual SDK zones or selected LEDs to user-defined, non-overlapping logical zones. Each zone declares a baseline effect. |
-| Addressable pixel effects | Randomized, individually animated LED sparkles with independently managed zones. |
+| Addressable pixel effects | Twelve timed procedural effects (including sparkle), independently addressed pixels and ordered multi-device Melt propagation. |
 | Reverse starfield | Use darker sparkles against an illuminated background, fading into darkness. |
 | Persistent OpenRGB connection | Communicate with a local OpenRGB SDK server rather than repeatedly discovering hardware and launching the OpenRGB executable. |
 | Hardware identity checks | Match controllers using names and, where appropriate, serial numbers or SMBus addresses instead of relying on discovery order alone. |
@@ -98,7 +98,7 @@ flowchart TD
 
     Engine --> Timeline["Shared keyframe timeline"]
     Timeline --> Renderer["Frame renderer"]
-    Effects["Pixel effects: sparkle"] --> Renderer
+    Effects["Pixel effects: procedural library"] --> Renderer
     Engine --> Effects
     Renderer --> Mapping["Validated hardware groups and zones"]
     Mapping --> SDK["OpenRGB Python SDK client"]
@@ -131,7 +131,7 @@ sequenceDiagram
     Daemon->>Files: Load sequence and final profile
     Files-->>Daemon: Timeline and target colors
     loop Until animation duration completes
-        Daemon->>Daemon: Evaluate keyframes and sparkle effects
+        Daemon->>Daemon: Evaluate keyframes and procedural effects
         Daemon->>RGB: Send changed colors
         RGB->>LEDs: Update lighting
     end
@@ -180,7 +180,7 @@ meridian-lighting/
 
 Copy `config/engine.example.json` to `config/engine.json` and customize the hardware selectors before use. The active file is intentionally ignored by Git; no private host configuration is included. The service deployment can be kept separate from the development checkout. Do not commit virtual environments, host-specific serial numbers, credentials, runtime sockets or logs.
 
-See [example configuration sets](examples/) for complete Keystone and generic-strip samples, including optional demonstration sequences. The examples are isolated from the runtime defaults and can be validated offline.
+See [example configuration sets](examples/) for complete Keystone, generic-strip and procedural-effect library samples, including optional demonstration sequences. The examples are isolated from the runtime defaults and can be validated offline.
 
 ## Installation
 
@@ -431,7 +431,7 @@ Repeated color keyframes can be intentional: removing the second black keyframe 
 
 Tracks share the same time origin. To overlap the outer memory rise with the cooler's rise or settle, adjust the outer memory timestamps without changing the cooler's duration.
 
-The renderer holds the last keyframe until the sequence finishes. Every configured group must be represented, keyframes must start at zero and increase strictly, timestamps must be finite and within the duration, and the terminal colors must agree with the final profile. When changing a profile, review all sequences that target it.
+The renderer holds the last keyframe until the sequence finishes. Every configured group must be represented, keyframes must start at zero and increase strictly, timestamps must be finite and within the duration, and the terminal colors must agree with the final profile (for a holding Melt, the composed terminal frame must match). When changing a profile, review all sequences that target it.
 
 #### Sparkle effect
 
@@ -448,6 +448,19 @@ The renderer holds the last keyframe until the sequence finishes. Every configur
 Sparkles have a smooth rise and fall, with randomized placement and strength. They blend against the **current** track color; as a horizon brightens or darkens, fading stars return to that evolving background. Zone sizes define the independent regions over which sparkle activity is managed.
 
 For a reverse starfield, use the same effect type with `"color": [0, 0, 0]` and an animated non-black background.
+
+#### Procedural effect library
+
+The sequence `effects` array also supports center-out, ends-in, chase, orbit,
+breathing, gradient, wave, scanner, propagation, pulse and **melt**. Effects
+can target sized logical zones or ordered lists of named devices/pixels.
+Melt begins at any nominated pixel of the first device, expands irregularly
+through each device in turn, then settles the leading edge into its trailing
+color; it can hold the result into a matching final profile.
+
+See the [procedural effects reference](docs/procedural-effects.md) for all
+parameters, precedence, and sample configurations in
+[examples/effect-library](examples/effect-library/).
 
 ### Add another sequence
 
@@ -654,7 +667,7 @@ With the Python dependencies installed, run from the repository root:
 python -m unittest discover -s tests -v
 ```
 
-This suite exercises engine configuration, JSON5 parsing (including duplicate-key rejection), logical zone/effect validation, overlap rejection, independent SDK zone/LED targeting, multi-controller pixel dispatch, legacy map compatibility, device aliases, padded pixel addresses, disabled endpoints, ordering, capability checks and composited target overrides, invalid sequence parameters, keyframe interpolation, daylight boundaries, sparkle rendering, device matching, mocked SDK playback and local command handling. Baseline tests use the sanitized configuration and fixed scene fixtures under `tests/fixtures/baseline`, separate from operator-installed profiles and sequences. The example kits are also validated independently. Run `meridian-lighting validate` to check the actual installed scenes against the private configuration. The Unix-socket integration test skips only when socket creation is prohibited by the execution environment.
+This suite exercises engine configuration, JSON5 parsing (including duplicate-key rejection), logical zone/effect validation, overlap rejection, independent SDK zone/LED targeting, multi-controller pixel dispatch, legacy map compatibility, device aliases, padded pixel addresses, disabled endpoints, ordering, capability checks and composited target overrides, invalid sequence parameters, keyframe interpolation, daylight boundaries, sparkle and procedural rendering, ordered Melt propagation and final-profile persistence, device matching, mocked SDK playback and local command handling. Baseline tests use the sanitized configuration and fixed scene fixtures under `tests/fixtures/baseline`, separate from operator-installed profiles and sequences. The example kits are also validated independently. Run `meridian-lighting validate` to check the actual installed scenes against the private configuration. The Unix-socket integration test skips only when socket creation is prohibited by the execution environment.
 
 Expanded addressing verification: **25 passed, 1 skipped** under Python 3.12 with the pinned dependencies, including the scene-isolation regression. The preceding 25-test revision also passed all tests (including the Unix socket test) on Keystone under Python 3.14.4. Controlled hardware tests demonstrated Blue Horizon, independent Wraith fan/ring and ring pixels, and Assimilated. The Wraith logo did not respond to color or off commands; see [Keystone mapping](docs/keystone-mapping.md) for pending physical qualification.
 
@@ -662,7 +675,7 @@ Expanded addressing verification: **25 passed, 1 skipped** under Python 3.12 wit
 
 - Hardware compatibility is demonstrated on one Linux host; universal OpenRGB hardware compatibility is not claimed.
 - Actual controller refresh rates, update latency and visual uniformity vary by hardware. RGB interpolation is not calibrated photometric brightness or hue correction.
-- The engine supports the implemented sparkle effect and keyframe transitions. Arbitrary new procedural effects require engine changes.
+- The engine supports keyframe transitions and the documented procedural effect library. Arbitrary new effect algorithms require engine changes; timed procedural effects are authored in sequences, not continuous profiles.
 - Pixel effects require verified configured SDK zone lengths for all members and per-LED Direct support. Frames can span multiple mapped controllers, SDK zones and individual LED selections. Physical qualification is partial; individual LED writes may be slower than whole-zone writes.
 - Status reports software-tracked lighting state, rather than independently observing every LED.
 - The local socket is not a network-facing or multi-user API. Concurrent animations are coordinated through the daemon, not independently layered by multiple command clients.

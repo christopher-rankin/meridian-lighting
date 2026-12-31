@@ -1,5 +1,18 @@
 # Release notes
 
+## Procedural lighting effects — draft
+
+- Add eleven hardware-independent sequence effects: center-out, ends-in,
+  chase, orbit, breathing, gradient, wave, scanner, propagation, pulse and Melt.
+- Melt supports an exact start pixel, ordered ARGB devices, reproducible
+  variable front speed and color, optional closed ring paths, and a temporary
+  or holding overlay with final-profile validation.
+- Add a standalone effect-library example set and optional Keystone SDK demo.
+- Preserve legacy sparkle, direct targets, existing sequences, configuration
+  and schedule behavior. No physical mapping or production deployment changes.
+- Hardware acceptance testing remains pending. See
+  [procedural effects](procedural-effects.md).
+
 ## Configurable addressing update — December 31, 2026
 
 - Add configurable controllers, logical zones, device names and aliases,
