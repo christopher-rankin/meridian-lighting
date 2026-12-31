@@ -13,6 +13,7 @@ from src import engine
 
 
 ROOT = Path(__file__).resolve().parents[1]
+BASELINE = ROOT / "tests/fixtures/baseline"
 
 
 class LED:
@@ -67,6 +68,10 @@ def zone(*members):
 
 class MappingTests(unittest.TestCase):
     def setUp(self):
+        # Never discover operator-installed profiles or sequences in a baseline test.
+        root_patch = patch.object(engine, "ROOT", BASELINE)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
         engine.configure(ROOT / "config/engine.example.json")
         self.config = copy.deepcopy(engine.CONFIG)
         self.config.pop("devices", None)

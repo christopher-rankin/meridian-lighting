@@ -61,6 +61,24 @@ capability on connection. Motherboard SDK zone 0 lists onboard LED 1–3,
 then analog RGB Header 1 and 2. The analog headers themselves are not
 pixel addressable.
 
+## Controlled hardware checks — December 30, 2026
+
+Keystone's seven controllers passed the candidate's SDK inventory and mode
+checks during controlled playback. The operator observed Blue Horizon,
+independent Wraith fan/ring colors, individual ring pixel motion, and the
+Assimilated sequence successfully. This is partial physical qualification,
+not certification of every mapped output.
+
+The AMD logo is reported as SDK zone 0, one LED. Its physical illumination
+did not change or extinguish in independent engine tests or direct OpenRGB
+SDK color tests. The logical mapping remains the reported SDK mapping;
+physical control of that logo is **unverified**. The cause is undetermined.
+Do not assume it will obey a blackout or an individual color override.
+
+The four numbered DIMM slots, sixth Aura SDK channel and case-strip
+connection remain disabled pending identification. No new physical wiring
+or orientation has been inferred from the animation tests.
+
 ## Default logical device addresses
 
 All twenty requested endpoints are declared; 14 have verified SDK mappings,
@@ -69,7 +87,7 @@ addresses do not imply a physical LED strip is connected.
 
 | Default address | SDK mapping | Individual ARGB addresses / state |
 | --- | --- | --- |
-| `wraith-logo.argb` | CPU zone 0 | .01 |
+| `wraith-logo.argb` | CPU zone 0 | .01; SDK mapped, physical response unverified |
 | `wraith-fan.argb` | CPU zone 1 | .01 |
 | `wraith-ring.argb` | CPU zone 2 | .01–.15 |
 | `dimm01.argb` | Slot-to-SMBus pending | 5 SDK LEDs; disabled |

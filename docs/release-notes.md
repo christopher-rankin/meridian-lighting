@@ -1,5 +1,26 @@
 # Release notes
 
+## Configurable addressing update — December 31, 2026
+
+- Add configurable controllers, logical zones, device names and aliases,
+  one-based pixel addressing, ordered pixel maps, disabled endpoints,
+  SDK capability validation, and deterministic address-level overrides.
+- Preserve legacy hardware configuration support and the day/night schedule.
+- Provide standalone Keystone and generic-strip example sets, including an
+  optional Assimilated profile and sequence.
+- Isolate baseline tests from installed custom scenes while retaining strict
+  runtime validation of all installed profiles and sequences.
+
+Verification: 25 passed and 1 skipped in the Python 3.12 review environment
+(the skipped Unix socket test requires host socket access). All 25 tests
+on the preceding revision passed under Python 3.14.4 on Keystone. The
+operator demonstrated Blue Horizon, independent fan/ring and ring pixel
+control, and Assimilated. The Wraith logo remains physically unresponsive
+to tested color/off commands despite its SDK mapping. Six endpoints remain
+disabled until their hardware assignments are verified. See
+[Keystone mapping](keystone-mapping.md). Production daemon verification is
+a separate deployment step.
+
 ## v0.1.3 — release candidate
 
 First public-facing preparation of the independent Meridian Lighting Engine project.
@@ -13,7 +34,7 @@ First public-facing preparation of the independent Meridian Lighting Engine proj
 
 Verification: 10 passed and 1 skipped (Unix socket creation blocked in the review environment). Syntax checks, configuration validation and CLI discovery succeed with the pinned dependencies under Python 3.12. The original hardware behavior was observed on the prior v0.1.2 implementation. This candidate has not yet been installed on Keystone; no production service or hardware configuration was changed.
 
-No software license has been declared for the personal repository.
+The repository subsequently adopted [GPLv3](../LICENSE).
 
 ## v0.1.2 — Keystone development baseline
 

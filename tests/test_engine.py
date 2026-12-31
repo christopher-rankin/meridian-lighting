@@ -3,6 +3,7 @@ import copy
 import io
 import json
 import socket
+import shutil
 import tempfile
 import threading
 import time
@@ -17,10 +18,15 @@ from src import engine
 
 
 ROOT = Path(__file__).resolve().parents[1]
+BASELINE = ROOT / "tests/fixtures/baseline"
 
 
 class EngineTests(unittest.TestCase):
     def setUp(self):
+        # Never discover operator-installed profiles or sequences in a baseline test.
+        root_patch = patch.object(engine, "ROOT", BASELINE)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
         engine.configure(ROOT / "config/engine.example.json")
 
     def test_baseline_config(self):
@@ -28,6 +34,24 @@ class EngineTests(unittest.TestCase):
             engine.validate()
         for name in ("blue-horizon", "dark-horizon"):
             self.assertEqual(engine.load_sequence(name)["duration"], 16.0)
+
+    def test_custom_scenes_do_not_contaminate_baseline_validation(self):
+        # A user may install example scenes that reference aliases absent from
+        # the sanitized baseline map. Runtime validation must still reject them.
+        with tempfile.TemporaryDirectory() as directory:
+            custom = Path(directory)
+            shutil.copytree(BASELINE / "profiles", custom / "profiles")
+            shutil.copytree(BASELINE / "sequences", custom / "sequences")
+            for kind in ("profiles", "sequences"):
+                shutil.copyfile(ROOT / "examples" / "keystone" / kind / "assimilated.json",
+                                custom / kind / "assimilated.json")
+            with patch.object(engine, "ROOT", custom), redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(ValueError, "Unknown lighting address: cpu.ring"):
+                    engine.validate()
+            # Baseline fixtures remain isolated, and cleanup restores ROOT.
+            self.assertEqual(engine.ROOT, BASELINE)
+            with redirect_stdout(io.StringIO()):
+                engine.validate()
 
     def test_invalid_engine_config(self):
         for mutate in (
