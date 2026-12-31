@@ -1,0 +1,12 @@
+{
+  "wraith": [0, 32, 4],
+  "outer_memory": [0, 24, 3],
+  "inner_memory": [0, 15, 2],
+  "ambient": [0, 12, 2],
+  "motherboard": [0, 12, 1],
+  "targets": {
+    "cpu.ring": {"effect": "direct", "color": "#004D05"},
+    "wraith-logo.argb": {"effect": "direct", "color": "#002800"},
+    "motherboard01.led": {"effect": "direct", "color": "#006608"}
+  }
+}

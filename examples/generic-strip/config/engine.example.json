@@ -1,0 +1,56 @@
+{
+  "system": "example-generic-strip",
+  "sdk": {"host": "127.0.0.1", "port": 6742},
+  "fps": 30,
+  "controllers": {
+    "demo-controller": {
+      "selector": {"name": "REPLACE_WITH_YOUR_CONTROLLER_NAME"},
+      "zone_lengths": [8, 1]
+    }
+  },
+  "devices": {
+    "case-strip": {
+      "address": "case.argb",
+      "aliases": ["the-q-continuum-case.light-strip"],
+      "enabled": true,
+      "type": "argb",
+      "effect": "direct",
+      "mapping": {"controller": "demo-controller", "sdk_zone": 0},
+      "pixels": {"count": 8, "reverse": true}
+    },
+    "accent": {
+      "address": "accent.led",
+      "enabled": true,
+      "type": "led",
+      "effect": "direct",
+      "mapping": {"controller": "demo-controller", "sdk_zone": 1}
+    },
+    "spare": {"address": "spare.argb", "enabled": false, "type": "argb", "effect": "direct", "notes": "Pending wiring and SDK zone verification; intentionally unmapped."}
+  },
+  "zones": {
+    "ambient": {
+      "effect": "direct",
+      "members": [
+        {"address": "the-q-continuum-case.light-strip"}
+      ]
+    },
+    "accent": {
+      "effect": "direct",
+      "members": [
+        {"address": "accent.led"}
+      ]
+    }
+  },
+  "schedule": {
+    "day_start": "08:00",
+    "night_start": "22:00",
+    "boot": {
+      "day": {"profile": "day"},
+      "night-watch": {"profile": "night-watch"}
+    },
+    "transitions": {
+      "day": {"profile": "day", "fade": 2.5},
+      "night-watch": {"profile": "night-watch", "fade": 2.5}
+    }
+  }
+}

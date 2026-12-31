@@ -1,0 +1,8 @@
+{
+  "ambient": [0, 12, 25],
+  "accent": [8, 4, 1],
+  "targets": {
+    "case.argb": {"effect": "direct", "color": "#002D5A"},
+    "the-q-continuum-case.light-strip.02": {"effect": "direct", "color": "#5A3600"}
+  }
+}

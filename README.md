@@ -2,7 +2,7 @@
 
 **Configuration-driven RGB lighting orchestration for Linux.**
 
-Current release candidate: **v0.1.3** (derived from the working Keystone v0.1.2 implementation).
+Current release candidate: **v0.1.3**, with configurable controller, zone, device and pixel addressing.
 
 Meridian Lighting Engine turns a server's RGB lighting into an intentional part of its identity. Instead of relying on static colors or the built-in effects of individual RGB controllers, it coordinates memory modules, cooling hardware, motherboard lighting and addressable LED strips on a shared animation timeline.
 
@@ -15,6 +15,8 @@ The goal is to make lighting sequences **data, not code**. New sequences using t
 - [Features](#features)
 - [Lighting sequences and profiles](#lighting-sequences-and-profiles)
 - [Architecture](#architecture)
+- [Keystone controller and zone map](docs/keystone-mapping.md)
+- [Device names, aliases and pixel addressing](docs/lighting-addresses.md)
 - [Repository structure](#repository-structure)
 - [Installation](#installation)
 - [Command-line reference](#command-line-reference)
@@ -31,7 +33,8 @@ The goal is to make lighting sequences **data, not code**. New sequences using t
 | --- | --- |
 | Configuration-driven animation | Define sequences, profiles and schedules in JSON5 documents. |
 | Smooth transitions | Cosine-eased RGB interpolation between timed keyframes. |
-| Coordinated hardware groups | Animate devices together or independently, including separately grouped RAM modules. |
+| Configurable lighting addresses | User-defined device names, aliases and one-based ARGB pixel addresses; direct device and pixel overrides. |
+| Configurable logical lighting zones | Assign entire controllers, individual SDK zones or selected LEDs to user-defined, non-overlapping logical zones. Each zone declares a baseline effect. |
 | Addressable pixel effects | Randomized, individually animated LED sparkles with independently managed zones. |
 | Reverse starfield | Use darker sparkles against an illuminated background, fading into darkness. |
 | Persistent OpenRGB connection | Communicate with a local OpenRGB SDK server rather than repeatedly discovering hardware and launching the OpenRGB executable. |
@@ -148,7 +151,7 @@ The original Keystone installation has seven RGB controllers:
 - One ASUS ROG Aura Terminal with five configured 30-pixel zones (150 logical LED addresses).
 - One ASUS TUF Gaming X570-Plus (Wi-Fi) motherboard lighting controller.
 
-Configured LED addresses may include disconnected strips. The number of physically illuminated pixels depends on connected hardware. Hardware selectors and zone definitions must be customized for another host.
+Configured LED addresses may include disconnected strips. The number of physically illuminated pixels depends on connected hardware. See the [Keystone controller and lighting zone map](docs/keystone-mapping.md) for controller aliases, SMBus selectors, logical-zone membership, effects, configured SDK zones and the pending physical-strip inventory. Hardware selectors and zone definitions must be customized for another host.
 
 ## Repository structure
 
@@ -165,15 +168,19 @@ meridian-lighting/
 │   ├── blue-horizon.json
 │   └── dark-horizon.json
 ├── src/
-│   └── engine.py           # CLI, daemon, scheduler, renderer and hardware interface
+│   ├── engine.py           # CLI, daemon, scheduler, renderer and hardware interface
+│   └── addressing.py       # Configurable device and pixel address resolver
 ├── requirements.txt        # Pinned Python dependencies
 ├── .gitignore              # Excludes runtime data and host-specific configuration
 ├── systemd/                # Service templates and CLI launcher
+├── examples/               # Standalone configuration, profile and sequence samples
 ├── tests/                  # Automated offline and integration tests
-└── docs/                   # Release notes
+└── docs/                   # Keystone mapping, address/zone guides and release notes
 ```
 
 Copy `config/engine.example.json` to `config/engine.json` and customize the hardware selectors before use. The active file is intentionally ignored by Git; no private host configuration is included. The service deployment can be kept separate from the development checkout. Do not commit virtual environments, host-specific serial numbers, credentials, runtime sockets or logs.
+
+See [example configuration sets](examples/) for complete Keystone and generic-strip samples, including optional demonstration sequences. The examples are isolated from the runtime defaults and can be validated offline.
 
 ## Installation
 
@@ -242,6 +249,7 @@ Usage: meridian-lighting [command] [argument]
 Commands:
   status                  Display the running engine's status
   list                    List available lighting sequences
+  addresses               List configured device and pixel addresses
   play <sequence>          Ask the daemon to play a sequence
   profile <name>           Fade to a steady-state lighting profile
   validate                Validate profiles, sequences and schedule configuration
@@ -284,6 +292,7 @@ meridian-lighting validate
 | `list` | Lists sequence configuration names, titles and durations. |
 | `play` | Uses the running daemon to execute a named sequence and establish its final profile. |
 | `profile` | Uses the daemon to fade to a named profile (default fade: 2.5 seconds). |
+| `addresses` | Lists configured primary names, aliases, pixels and enabled states without accessing hardware. |
 | `validate` | Checks configuration consistency; does not demonstrate physical hardware operation. |
 | `test` | Connects directly to the SDK server for an animation test; stop the lighting daemon first. |
 | `serve` | Runs the daemon, ordinarily under systemd so its runtime directory and service lifecycle are managed. |
@@ -315,64 +324,15 @@ A shell-style `#` comment is not supported. The local command protocol remains s
 
 ### Engine configuration
 
-An illustrative `config/engine.json` is shown below. Device names and hardware addresses reflect the reference controller types, but serial values are placeholders and must be replaced with local values. Use your actual verified inventory, including the correct zone sizes.
+The commented [config/engine.example.json](config/engine.example.json) is a sanitized reference template. Copy it to `config/engine.json` and replace the serial placeholders and device selectors with your local inventory.
 
-```json5
-{
-  "system": "Example host",
-  "sdk": {
-    "host": "127.0.0.1",
-    "port": 6742,
-  },
-  "fps": 30,
+The configuration separates physical `controllers` from logical `zones`. Each zone requires an explicit baseline `effect` (currently `"direct"`) and at least one light/controller member. Members can address whole controllers, individual SDK zones, or selected LEDs in an SDK zone. Multiple logical zones can share a controller only when their selected LEDs do not overlap. Every declared controller must belong to at least one zone unless reserved by a disabled endpoint. Optional `devices` definitions add configurable primary addresses, aliases, ARGB pixel counts and ordering. The [lighting address guide](docs/lighting-addresses.md) explains address-based zone membership and direct target precedence.
 
-  "hardware": {
-    "wraith": [
-      { "name": "AMD Wraith Prism" },
-    ],
-    "outer_memory": [
-      { "name": "ENE DRAM", "address": "0x71" },
-      { "name": "ENE DRAM", "address": "0x72" },
-    ],
-    "inner_memory": [
-      { "name": "ENE DRAM", "address": "0x73" },
-      { "name": "ENE DRAM", "address": "0x70" },
-    ],
-    "ambient": [
-      { "name": "ASUS ROG AURA Terminal", "serial": "YOUR_TERMINAL_SERIAL" },
-    ],
-    "motherboard": [
-      {
-        "name": "ASUS TUF GAMING X570-PLUS (WI-FI)",
-        "serial": "YOUR_MOTHERBOARD_SERIAL",
-      },
-    ],
-  },
-
-  "pixel_layouts": {
-    "ambient": [30, 30, 30, 30, 30],
-  },
-
-  "schedule": {
-    "day_start": "08:00",
-    "night_start": "22:00",
-    "boot": {
-      "day": { "sequence": "blue-horizon" },
-      "night-watch": { "profile": "night-watch" },
-    },
-    "transitions": {
-      "day": { "profile": "day", "fade": 2.5 },
-      "night-watch": { "sequence": "dark-horizon" },
-    },
-  },
-}
-```
-
-The two outer DIMMs and two inner DIMMs are grouped according to their **physical** positions. Determine that mapping on each system rather than assuming numerical SMBus address order reflects slot order.
+The [zone configuration guide](docs/zone-configuration.md) explains the schema, effect handling, validation, adding/removing zones, and migration from the legacy `hardware` / `pixel_layouts` configuration. The [Keystone mapping](docs/keystone-mapping.md) records the specific reference assignments and distinguishes configured SDK addresses from verified physical strips.
 
 ### Profile configuration
 
-A profile assigns every configured hardware group an RGB triplet. Each channel is an integer from 0 to 255. Black is `[0, 0, 0]`.
+A profile assigns every configured logical lighting zone an RGB triplet. Each configured zone must appear exactly once; update profiles and sequence tracks when adding/removing zone names. Each channel is an integer from 0 to 255. Black is `[0, 0, 0]`.
 
 Example baseline `profiles/day.json`:
 
@@ -477,7 +437,7 @@ The renderer holds the last keyframe until the sequence finishes. Every configur
 
 | Field | Meaning |
 | --- | --- |
-| `group` | Target pixel-mapped hardware group. |
+| `group` | Target logical lighting zone with configured SDK LED counts. |
 | `start`, `duration` | Active window on the shared timeline, in seconds. |
 | `color` | Sparkle target RGB; black creates a reverse starfield on a lit background. |
 | `intensity` | Blend strength, on a scale of 0 to 1. |
@@ -694,16 +654,16 @@ With the Python dependencies installed, run from the repository root:
 python -m unittest discover -s tests -v
 ```
 
-This suite exercises engine configuration, JSON5 parsing (including duplicate-key rejection), invalid sequence parameters, keyframe interpolation, daylight boundaries, sparkle rendering, device matching, mocked SDK playback and local command handling. It uses the sanitized example rather than requiring local hardware. The Unix-socket integration test skips only when socket creation is prohibited by the execution environment.
+This suite exercises engine configuration, JSON5 parsing (including duplicate-key rejection), logical zone/effect validation, overlap rejection, independent SDK zone/LED targeting, multi-controller pixel dispatch, legacy map compatibility, device aliases, padded pixel addresses, disabled endpoints, ordering, capability checks and composited target overrides, invalid sequence parameters, keyframe interpolation, daylight boundaries, sparkle rendering, device matching, mocked SDK playback and local command handling. Baseline tests use the sanitized configuration and fixed scene fixtures under `tests/fixtures/baseline`, separate from operator-installed profiles and sequences. The example kits are also validated independently. Run `meridian-lighting validate` to check the actual installed scenes against the private configuration. The Unix-socket integration test skips only when socket creation is prohibited by the execution environment.
 
-Release candidate verification: **10 passed, 1 skipped** under Python 3.12, using the pinned dependencies. The skipped test requires Unix socket support. Real-controller testing was previously performed on v0.1.2; v0.1.3 requires final target-host qualification before being considered a stable hardware release.
+Expanded addressing verification: **25 passed, 1 skipped** under Python 3.12 with the pinned dependencies, including the scene-isolation regression. The preceding 25-test revision also passed all tests (including the Unix socket test) on Keystone under Python 3.14.4. Controlled hardware tests demonstrated Blue Horizon, independent Wraith fan/ring and ring pixels, and Assimilated. The Wraith logo did not respond to color or off commands; see [Keystone mapping](docs/keystone-mapping.md) for pending physical qualification.
 
 ### Current limitations
 
 - Hardware compatibility is demonstrated on one Linux host; universal OpenRGB hardware compatibility is not claimed.
 - Actual controller refresh rates, update latency and visual uniformity vary by hardware. RGB interpolation is not calibrated photometric brightness or hue correction.
 - The engine supports the implemented sparkle effect and keyframe transitions. Arbitrary new procedural effects require engine changes.
-- Pixel effects use configured zone lengths on a single controller per pixel group. New physical layouts require validation and possibly expanded rendering support.
+- Pixel effects require verified configured SDK zone lengths for all members and per-LED Direct support. Frames can span multiple mapped controllers, SDK zones and individual LED selections. Physical qualification is partial; individual LED writes may be slower than whole-zone writes.
 - Status reports software-tracked lighting state, rather than independently observing every LED.
 - The local socket is not a network-facing or multi-user API. Concurrent animations are coordinated through the daemon, not independently layered by multiple command clients.
 - Automatic recovery after arbitrary SDK disconnects, long-term stability, unattended schedule boundaries and portability to other hosts require additional verification.
@@ -730,4 +690,4 @@ The project relies on OpenRGB and the OpenRGB Python SDK for hardware communicat
 
 ## License
 
-No license has been selected for this project. This documentation does not grant redistribution or modification rights.
+This project is licensed under the [GNU General Public License, version 3](LICENSE).

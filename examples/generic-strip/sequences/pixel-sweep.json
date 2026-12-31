@@ -1,0 +1,98 @@
+{
+  "title": "Pixel Sweep",
+  "description": "Center-out illumination in a fictional eight-pixel strip. Logical direction is reversed by config; pixel 02 settles to gold.",
+  "duration": 6,
+  "final_profile": "day",
+  "tracks": {
+    "ambient": [
+      [0, [0, 0, 0]],
+      [6, [0, 12, 25]]
+    ],
+    "accent": [
+      [0, [0, 0, 0]],
+      [4, [0, 0, 0]],
+      [6, [8, 4, 1]]
+    ]
+  },
+  "targets": {
+    "case.argb": {
+      "effect": "direct",
+      "track": [
+        [0, "#000000"],
+        [6, "#002D5A"]
+      ]
+    },
+    "the-q-continuum-case.light-strip.01": {
+      "effect": "direct",
+      "track": [
+        [0, "#000000"],
+        [2.95, "#000000"],
+        [3.55, "#00669C"],
+        [6, "#002D5A"]
+      ]
+    },
+    "the-q-continuum-case.light-strip.02": {
+      "effect": "direct",
+      "track": [
+        [0, "#000000"],
+        [2.25, "#000000"],
+        [2.85, "#00669C"],
+        [6, "#5A3600"]
+      ]
+    },
+    "the-q-continuum-case.light-strip.03": {
+      "effect": "direct",
+      "track": [
+        [0, "#000000"],
+        [1.55, "#000000"],
+        [2.15, "#00669C"],
+        [6, "#002D5A"]
+      ]
+    },
+    "the-q-continuum-case.light-strip.04": {
+      "effect": "direct",
+      "track": [
+        [0, "#000000"],
+        [0.85, "#000000"],
+        [1.45, "#00669C"],
+        [6, "#002D5A"]
+      ]
+    },
+    "the-q-continuum-case.light-strip.05": {
+      "effect": "direct",
+      "track": [
+        [0, "#000000"],
+        [0.85, "#000000"],
+        [1.45, "#00669C"],
+        [6, "#002D5A"]
+      ]
+    },
+    "the-q-continuum-case.light-strip.06": {
+      "effect": "direct",
+      "track": [
+        [0, "#000000"],
+        [1.55, "#000000"],
+        [2.15, "#00669C"],
+        [6, "#002D5A"]
+      ]
+    },
+    "the-q-continuum-case.light-strip.07": {
+      "effect": "direct",
+      "track": [
+        [0, "#000000"],
+        [2.25, "#000000"],
+        [2.85, "#00669C"],
+        [6, "#002D5A"]
+      ]
+    },
+    "the-q-continuum-case.light-strip.08": {
+      "effect": "direct",
+      "track": [
+        [0, "#000000"],
+        [2.95, "#000000"],
+        [3.55, "#00669C"],
+        [6, "#002D5A"]
+      ]
+    }
+  }
+}

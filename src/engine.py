@@ -21,7 +21,12 @@ from pathlib import Path
 from time import monotonic, sleep
 
 from openrgb import OpenRGBClient
-from openrgb.utils import RGBColor
+from openrgb.utils import ModeColors, RGBColor
+
+if __package__:
+    from .addressing import AddressBook
+else:
+    from addressing import AddressBook
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -50,6 +55,10 @@ def named_path(directory, name):
 
 CONFIG = {}
 GROUPS = set()
+CONTROLLERS = {}
+ZONES = {}
+PIXEL_LAYOUTS = {}
+ADDRESSES = AddressBook({}, {})
 
 
 def finite_number(value):
@@ -58,6 +67,168 @@ def finite_number(value):
 
 def valid_name(value):
     return isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", value) is not None
+
+
+def validate_selector(selector, label):
+    if not isinstance(selector, dict) or not isinstance(selector.get("name"), str) or not selector["name"]:
+        raise ValueError(f"Invalid selector: {label}")
+    if set(selector) - {"name", "serial", "address"}:
+        raise ValueError(f"Unknown selector field: {label}")
+    for field in ("serial", "address"):
+        if field in selector and (not isinstance(selector[field], str) or not selector[field]):
+            raise ValueError(f"Invalid selector {field}: {label}")
+
+
+def legacy_mapping(config):
+    """Translate v0.1.3 whole-controller groups without changing their behavior."""
+    hardware = config.get("hardware")
+    if not isinstance(hardware, dict) or not hardware:
+        raise ValueError("At least one hardware group is required")
+    for group, selectors in hardware.items():
+        if not isinstance(group, str) or not group:
+            raise ValueError("Invalid hardware group name")
+        if not isinstance(selectors, list) or not selectors:
+            raise ValueError(f"Missing selectors: {group}")
+        for selector in selectors:
+            validate_selector(selector, group)
+    layouts = config.get("pixel_layouts", {})
+    if not isinstance(layouts, dict):
+        raise ValueError("Pixel layouts must be an object")
+    for group, lengths in layouts.items():
+        if group not in hardware or len(hardware[group]) != 1:
+            raise ValueError(f"Pixel group requires one controller: {group}")
+        if not isinstance(lengths, list) or not lengths or any(type(n) is not int or n <= 0 for n in lengths):
+            raise ValueError(f"Invalid pixel zone lengths: {group}")
+    controllers = {}
+    zones = {}
+    for group, selectors in hardware.items():
+        members = []
+        for index, selector in enumerate(selectors):
+            alias = f"{group}:{index}"
+            controllers[alias] = {"selector": selector}
+            if group in layouts:
+                controllers[alias]["zone_lengths"] = layouts[group]
+            members.append({"controller": alias})
+        zones[group] = {"effect": "direct", "members": members}
+    return controllers, zones, layouts, AddressBook({}, {})
+
+
+def mapping(config):
+    """Validate a logical zone map and derive pixel layouts for sequence effects."""
+    if "controllers" not in config and "zones" not in config:
+        if "devices" in config:
+            raise ValueError("Device addresses require controllers/zones configuration")
+        return legacy_mapping(config)
+    if "hardware" in config or "pixel_layouts" in config:
+        raise ValueError("Use controllers/zones or legacy hardware/pixel_layouts, not both")
+
+    controllers = config.get("controllers")
+    zones = config.get("zones")
+    if not isinstance(controllers, dict) or not controllers:
+        raise ValueError("At least one controller is required")
+    if not isinstance(zones, dict) or not zones:
+        raise ValueError("At least one lighting zone is required")
+
+    for alias, controller in controllers.items():
+        if not isinstance(alias, str) or not alias.strip() or not isinstance(controller, dict):
+            raise ValueError(f"Invalid controller: {alias}")
+        if set(controller) - {"selector", "zone_lengths", "zone_names"}:
+            raise ValueError(f"Unknown controller field: {alias}")
+        validate_selector(controller.get("selector"), alias)
+        if "zone_lengths" in controller:
+            lengths = controller["zone_lengths"]
+            if (not isinstance(lengths, list) or not lengths or
+                    any(type(n) is not int or n < 0 for n in lengths) or not any(lengths)):
+                raise ValueError(f"Invalid SDK zone lengths: {alias}")
+        if "zone_names" in controller:
+            names = controller["zone_names"]
+            lengths = controller.get("zone_lengths")
+            if (lengths is None or not isinstance(names, list) or len(names) != len(lengths)
+                    or any(not isinstance(n, str) or not n for n in names)):
+                raise ValueError(f"Invalid SDK zone names: {alias}")
+
+    book = AddressBook(config.get("devices", {}), controllers)
+    if book.definitions and "targets" in zones:
+        raise ValueError("targets is reserved for address overrides")
+    # Resolve named members to the existing exclusive physical mapping model.
+    normalized = {}
+    for name, zone in zones.items():
+        if not isinstance(zone, dict):
+            raise ValueError(f"Invalid lighting zone: {name}")
+        members = zone.get("members")
+        if isinstance(members, list):
+            members = [
+                book.resolve(member["address"]).member.copy()
+                if isinstance(member, dict) and set(member) == {"address"} else member
+                for member in members
+            ]
+        normalized[name] = {**zone, "members": members}
+    zones = normalized
+
+    # A whole controller conflicts with every member on that controller.
+    # A whole SDK zone conflicts with any LED selection in that SDK zone.
+    # Disjoint individual LED selections can share a physical zone.
+    claims = {}
+    layouts = {}
+    for name, zone in zones.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(zone, dict):
+            raise ValueError(f"Invalid lighting zone: {name}")
+        if set(zone) - {"effect", "members"}:
+            raise ValueError(f"Unknown lighting zone field: {name}")
+        if zone.get("effect") != "direct":
+            raise ValueError(f"Zone {name} requires effect 'direct' (supported baseline effect)")
+        members = zone.get("members")
+        if not isinstance(members, list) or not members:
+            raise ValueError(f"Zone {name} requires at least one light/controller member")
+        lengths = []
+        pixel_mapped = True
+        for index, member in enumerate(members):
+            label = f"{name}/members[{index}]"
+            if not isinstance(member, dict) or set(member) - {"controller", "zone", "leds"}:
+                raise ValueError(f"Invalid member: {label}")
+            alias = member.get("controller")
+            if not isinstance(alias, str) or alias not in controllers:
+                raise ValueError(f"Unknown controller: {label}")
+            layout = controllers[alias].get("zone_lengths")
+            sdk_zone = member.get("zone")
+            if "zone" in member:
+                if (type(sdk_zone) is not int or layout is None or
+                        not 0 <= sdk_zone < len(layout) or layout[sdk_zone] == 0):
+                    raise ValueError(f"Member requires a nonempty configured SDK zone: {label}")
+            elif "leds" in member:
+                raise ValueError(f"LED selection requires an SDK zone: {label}")
+            selected = None
+            if "leds" in member:
+                leds = member["leds"]
+                if (not isinstance(leds, list) or not leds or
+                        any(type(i) is not int or not 0 <= i < layout[sdk_zone] for i in leds) or
+                        len(set(leds)) != len(leds)):
+                    raise ValueError(f"Invalid LED selection: {label}")
+                selected = set(leds)
+
+            for prior_zone, prior_leds, prior_name in claims.get(alias, []):
+                if (sdk_zone is None or prior_zone is None or
+                        (sdk_zone == prior_zone and
+                         (selected is None or prior_leds is None or selected & prior_leds))):
+                    raise ValueError(f"Overlapping lights: {label} conflicts with {prior_name}")
+            claims.setdefault(alias, []).append((sdk_zone, selected, label))
+
+            if layout is None:
+                pixel_mapped = False
+            elif sdk_zone is None:
+                lengths.extend(n for n in layout if n)
+            else:
+                lengths.append(len(selected) if selected is not None else layout[sdk_zone])
+        if pixel_mapped:
+            layouts[name] = lengths
+
+    unused = set(controllers) - set(claims)
+    invalid_unused = unused - book.pending_controllers
+    if invalid_unused:
+        raise ValueError(f"Controllers without a configured zone/effect: {', '.join(sorted(invalid_unused))}")
+    book.bind(zones, controllers, layouts)
+    # Disabled-only spare controllers are not discovered or written.
+    return {name: c for name, c in controllers.items() if name in claims}, zones, layouts, book
 
 
 def validate_engine_config(config):
@@ -74,30 +245,7 @@ def validate_engine_config(config):
     fps = config.get("fps")
     if not finite_number(fps) or fps <= 0:
         raise ValueError("FPS must be finite and positive")
-    hardware = config.get("hardware")
-    if not isinstance(hardware, dict) or not hardware:
-        raise ValueError("At least one hardware group is required")
-    for group, selectors in hardware.items():
-        if not isinstance(group, str) or not group:
-            raise ValueError("Invalid hardware group name")
-        if not isinstance(selectors, list) or not selectors:
-            raise ValueError(f"Missing selectors: {group}")
-        for selector in selectors:
-            if not isinstance(selector, dict) or not isinstance(selector.get("name"), str) or not selector["name"]:
-                raise ValueError(f"Invalid selector: {group}")
-            if set(selector) - {"name", "serial", "address"}:
-                raise ValueError(f"Unknown selector field: {group}")
-            for field in ("serial", "address"):
-                if field in selector and (not isinstance(selector[field], str) or not selector[field]):
-                    raise ValueError(f"Invalid selector {field}: {group}")
-    layouts = config.get("pixel_layouts", {})
-    if not isinstance(layouts, dict):
-        raise ValueError("Pixel layouts must be an object")
-    for group, lengths in layouts.items():
-        if group not in hardware or len(hardware[group]) != 1:
-            raise ValueError(f"Pixel group requires one controller: {group}")
-        if not isinstance(lengths, list) or not lengths or any(type(n) is not int or n <= 0 for n in lengths):
-            raise ValueError(f"Invalid pixel zone lengths: {group}")
+    mapped = mapping(config)
     schedule = config.get("schedule")
     if not isinstance(schedule, dict):
         raise ValueError("Missing schedule")
@@ -122,16 +270,19 @@ def validate_engine_config(config):
                 if set(action) - {"profile", "fade"} or not valid_name(action["profile"]) or not finite_number(fade) or fade < 0:
                     raise ValueError(f"Invalid scheduled profile: {category}/{slot}")
 
+    return mapped
+
 
 def configure(path=None):
-    global CONFIG, GROUPS
+    global CONFIG, GROUPS, CONTROLLERS, ZONES, PIXEL_LAYOUTS, ADDRESSES
     path = path or ROOT / "config/engine.json"
     if not path.is_file():
         raise ValueError("Missing config/engine.json; copy config/engine.example.json and customize it first")
     config = read_json(path)
-    validate_engine_config(config)
+    controllers, zones, layouts, book = validate_engine_config(config)
     CONFIG = config
-    GROUPS = set(config["hardware"])
+    CONTROLLERS, ZONES, PIXEL_LAYOUTS, ADDRESSES = controllers, zones, layouts, book
+    GROUPS = set(zones)
 
 
 def valid_color(color):
@@ -145,20 +296,70 @@ def valid_color(color):
     )
 
 
-def load_profile(name):
+def target_color(value):
+    if isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value):
+        return tuple(int(value[i:i+2], 16) for i in (1, 3, 5))
+    if valid_color(value):
+        return tuple(value)
+    raise ValueError(f"Invalid target color: {value}")
+
+
+def target_tracks(targets, duration=None):
+    """Validate address overrides, normalize to tracks and reject alias duplicates."""
+    if not isinstance(targets, dict):
+        raise ValueError("targets must be an object")
+    result = []
+    seen = set()
+    for name, target in targets.items():
+        address = ADDRESSES.resolve(name)
+        if address.identity in seen:
+            raise ValueError(f"Duplicate target via primary name or alias: {name}")
+        seen.add(address.identity)
+        if not isinstance(target, dict) or target.get("effect") != "direct":
+            raise ValueError(f"Target {name} requires effect 'direct'")
+        if set(target) == {"effect", "color"}:
+            frames = [[0, target_color(target["color"])]]
+        elif duration is not None and set(target) == {"effect", "track"}:
+            track = target["track"]
+            if not isinstance(track, list) or not track:
+                raise ValueError(f"Invalid target track: {name}")
+            frames = []
+            previous = -1
+            for frame in track:
+                if not isinstance(frame, list) or len(frame) != 2:
+                    raise ValueError(f"Invalid target keyframe: {name}")
+                t, color = frame
+                if not finite_number(t) or not previous < t <= duration or (not frames and t != 0):
+                    raise ValueError(f"Invalid target keyframe time: {name}")
+                frames.append([t, target_color(color)])
+                previous = t
+        else:
+            raise ValueError(f"Invalid direct target definition: {name}")
+        result.append((address, frames))
+    return result
+
+
+def address_patches(tracks, elapsed):
+    return ADDRESSES.patches((address, keyframe_color(frames, elapsed)) for address, frames in tracks)
+
+
+def load_profile_scene(name):
     profile = read_json(named_path("profiles", name))
-
-    if not isinstance(profile, dict) or set(profile) != GROUPS:
+    if not isinstance(profile, dict):
+        raise ValueError(f"Invalid profile: {name}")
+    colors = dict(profile)
+    overrides = colors.pop("targets", {}) if "targets" not in GROUPS else {}
+    if set(colors) != GROUPS:
         raise ValueError(f"Invalid profile groups: {name}")
-
-    for group, color in profile.items():
+    for group, color in colors.items():
         if not valid_color(color):
             raise ValueError(f"Invalid color: {name}/{group}")
+    return {group: tuple(color) for group, color in colors.items()}, address_patches(target_tracks(overrides), 0)
 
-    return {
-        group: tuple(color)
-        for group, color in profile.items()
-    }
+
+def load_profile(name):
+    """Retain the historical base-color API; validate overrides as well."""
+    return load_profile_scene(name)[0]
 
 
 def load_sequence(name):
@@ -176,7 +377,7 @@ def load_sequence(name):
     if not isinstance(sequence.get("tracks"), dict) or set(sequence["tracks"]) != GROUPS:
         raise ValueError(f"Invalid sequence groups: {name}")
 
-    final_profile = load_profile(sequence["final_profile"])
+    final_profile, final_patches = load_profile_scene(sequence["final_profile"])
 
     for group, frames in sequence["tracks"].items():
         if not isinstance(frames, list) or not frames or any(not isinstance(f, list) or len(f) != 2 for f in frames) or frames[0][0] != 0:
@@ -204,6 +405,15 @@ def load_sequence(name):
                 f"Final keyframe/profile mismatch: {group}"
             )
 
+    overrides = target_tracks(sequence.get("targets", {}), duration)
+    end_patches = address_patches(overrides, duration)
+    for group in set(end_patches) | set(final_patches):
+        expected = final_patches.get(group, {})
+        actual = end_patches.get(group, {})
+        for index in set(expected) | set(actual):
+            if expected.get(index, final_profile[group]) != actual.get(index, final_profile[group]):
+                raise ValueError(f"Final address target/profile mismatch: {group} LED {index + 1}")
+
     effect_groups = set()
 
     effects = sequence.get("effects", [])
@@ -214,12 +424,12 @@ def load_sequence(name):
             raise ValueError("Invalid effect")
         group = effect["group"]
 
-        if effect["type"] != "sparkle":
+        if effect.get("type") != "sparkle":
             raise ValueError(
-                f"Unknown effect: {effect['type']}"
+                f"Unknown effect: {effect.get('type')}"
             )
 
-        if group not in CONFIG.get("pixel_layouts", {}):
+        if group not in PIXEL_LAYOUTS:
             raise ValueError(
                 f"Missing pixel layout: {group}"
             )
@@ -436,22 +646,53 @@ class SparkleEffect:
         return colors
 
 
+class LightTarget:
+    """A whole controller, an SDK zone, or an explicit list of SDK LEDs."""
+
+    def __init__(self, endpoint, leds=None):
+        self.endpoint = endpoint
+        self.leds = leds
+        self.count = len(endpoint.leds) if leds is None else len(leds)
+
+    def solid(self, color):
+        rgb = RGBColor(*color)
+        if self.leds is None:
+            self.endpoint.set_color(rgb, fast=True)
+        else:
+            for led in self.leds:
+                led.set_color(rgb, fast=True)
+
+    def pixels(self, colors):
+        if len(colors) != self.count:
+            raise ValueError("Pixel frame does not match mapped LED count")
+        if self.leds is None:
+            self.endpoint.set_colors([RGBColor(*color) for color in colors], fast=True)
+        else:
+            for led, color in zip(self.leds, colors):
+                led.set_color(RGBColor(*color), fast=True)
+
+
 class LightingEngine:
 
     def __init__(self):
         self.client = None
+        self.controllers = {}
         self.devices = {}
+        self.targets = {}
         self.last = {}
         self.current = {}
         self.profile = None
 
         try:
             self.connect()
-            self.discover()
+            self.discover(report=False)
 
-            for devices in self.devices.values():
-                for device in devices:
-                    device.set_mode("Direct")
+            for device in self.controllers.values():
+                device.set_mode("Direct")
+
+            # Setting the mode refreshes SDK controller metadata. Rebind targets
+            # and fail if their advertised LED layout has changed.
+            self.discover()
 
         except BaseException:
             self.close()
@@ -480,158 +721,158 @@ class LightingEngine:
 
         raise RuntimeError("Unable to connect to OpenRGB")
 
-    def discover(self):
+    def discover(self, report=True):
+        """Resolve and validate every configured target against SDK metadata."""
+        controllers = {}
         selected_ids = set()
-
-        for group, selectors in CONFIG["hardware"].items():
-
-            devices = []
-
-            for selector in selectors:
-
-                matches = []
-
-                for device in self.client.devices:
-
-                    if device.name != selector["name"]:
-                        continue
-
-                    if (
-                        "serial" in selector
-                        and device.metadata.serial
-                        != selector["serial"]
-                    ):
-                        continue
-
-                    if (
-                        "address" in selector
-                        and not device.metadata.location.endswith(
-                            "address " + selector["address"]
-                        )
-                    ):
-                        continue
-
-                    matches.append(device)
-
-                if len(matches) != 1:
-                    raise RuntimeError(
-                        f"Unexpected hardware match: {selector}"
-                    )
-
-                device = matches[0]
-
-                if device.device_id in selected_ids:
-                    raise RuntimeError(
-                        f"Duplicate controller: {selector}"
-                    )
-
-                selected_ids.add(device.device_id)
-                devices.append(device)
-
-            self.devices[group] = devices
-
-            log(
-                f"Hardware group {group}: "
-                f"{len(devices)} controller(s)"
-            )
-
-        for group, expected in CONFIG.get(
-            "pixel_layouts", {}
-        ).items():
-
-            if len(self.devices[group]) != 1:
-                raise RuntimeError(
-                    f"Pixel group requires one controller: {group}"
-                )
-
-            device = self.devices[group][0]
-
-            actual = [
-                len(zone.leds)
-                for zone in device.zones
+        for alias, definition in CONTROLLERS.items():
+            selector = definition["selector"]
+            matches = [
+                device for device in self.client.devices
+                if device.name == selector["name"]
+                and ("serial" not in selector or device.metadata.serial == selector["serial"])
+                and ("address" not in selector or device.metadata.location.endswith(
+                    "address " + selector["address"]))
             ]
-
-            if (
-                actual != expected
-                or sum(actual) != len(device.leds)
+            if len(matches) != 1:
+                raise RuntimeError(f"Unexpected hardware match: {selector}")
+            device = matches[0]
+            if device.device_id in selected_ids:
+                raise RuntimeError(f"Duplicate controller: {selector}")
+            selected_ids.add(device.device_id)
+            expected = definition.get("zone_lengths")
+            if expected is not None:
+                actual = [len(zone.leds) for zone in device.zones]
+                if actual != expected or sum(actual) != len(device.leds):
+                    raise RuntimeError(
+                        f"Unexpected pixel layout: {alias}; expected {expected}, found {actual}"
+                    )
+            if "zone_names" in definition and [zone.name for zone in device.zones] != definition["zone_names"]:
+                raise RuntimeError(f"Unexpected SDK zone names: {alias}")
+            if expected is not None and any(
+                address.member["controller"] == alias for address in ADDRESSES.active
             ):
-                raise RuntimeError(
-                    f"Unexpected pixel layout: {group}"
-                )
-
-            log(
-                f"Pixel group {group}: "
-                f"{sum(actual)} LEDs, {len(actual)} zones"
+                # Whole-controller pixel frames assume SDK zone concatenation.
+                # Compare actual IDs to catch changed or overlapping SDK ordering.
+                flat = [led.id for zone in device.zones for led in zone.leds]
+                if flat != [led.id for led in device.leds] or len(set(flat)) != len(flat):
+                    raise RuntimeError(f"Unexpected SDK LED order: {alias}")
+            if not device.leds:
+                raise RuntimeError(f"Controller has no available LEDs: {alias}")
+            direct = next((mode for mode in device.modes if mode.name.lower() == "direct"), None)
+            if direct is None or direct.color_mode not in (ModeColors.PER_LED, ModeColors.MODE_SPECIFIC):
+                raise RuntimeError(f"Controller has no usable Direct mode: {alias}")
+            needs_pixels = any(
+                member["controller"] == alias and ("zone" in member or group in PIXEL_LAYOUTS)
+                for group, zone in ZONES.items() for member in zone["members"]
             )
+            if needs_pixels and direct.color_mode != ModeColors.PER_LED:
+                raise RuntimeError(f"Controller requires per-LED Direct mode: {alias}")
+            controllers[alias] = device
+
+        targets = {}
+        devices = {}
+        claimed_leds = set()
+        for group, zone in ZONES.items():
+            targets[group] = []
+            devices[group] = []
+            for member in zone["members"]:
+                device = controllers[member["controller"]]
+                endpoint = device if "zone" not in member else device.zones[member["zone"]]
+                leds = [endpoint.leds[i] for i in member["leds"]] if "leds" in member else None
+                target = LightTarget(endpoint, leds)
+                if target.count < 1:
+                    raise RuntimeError(f"Zone {group} has an empty light target")
+                # SDK zone LED IDs are controller-relative. Guard against SDK
+                # layouts that unexpectedly expose the same LED in two zones.
+                if "zone" in member:
+                    for led in leds if leds is not None else endpoint.leds:
+                        identity = (device.device_id, led.id)
+                        if identity in claimed_leds:
+                            raise RuntimeError(f"Overlapping SDK LED in zone: {group}")
+                        claimed_leds.add(identity)
+                targets[group].append(target)
+                if device not in devices[group]:
+                    devices[group].append(device)
+            if report:
+                log(f"Lighting zone {group}: {len(devices[group])} controller(s), "
+                    f"{sum(target.count for target in targets[group])} LEDs, effect {zone['effect']}")
+
+        self.controllers = controllers
+        self.devices = devices
+        self.targets = targets
 
     def solid(self, group, color):
         color = tuple(color)
         signature = ("solid", color)
-
         if self.last.get(group) != signature:
-
-            for device in self.devices[group]:
-                device.set_color(
-                    RGBColor(*color),
-                    fast=True
-                )
-
+            for target in self.targets[group]:
+                target.solid(color)
             self.last[group] = signature
-
         self.current[group] = color
 
     def pixels(self, group, colors, background):
         colors = tuple(colors)
         signature = ("pixels", colors)
-
         if self.last.get(group) != signature:
-
-            self.devices[group][0].set_colors(
-                [RGBColor(*color) for color in colors],
-                fast=True
-            )
-
+            targets = self.targets[group]
+            if len(colors) != sum(target.count for target in targets):
+                raise ValueError(f"Pixel frame does not match zone: {group}")
+            offset = 0
+            for target in targets:
+                target.pixels(colors[offset:offset + target.count])
+                offset += target.count
             self.last[group] = signature
-
         self.current[group] = tuple(background)
 
-    def apply_profile(self, name, duration=0):
-        target = load_profile(name)
+    def render_group(self, group, background, patch=None, pixels=None):
+        """Compose a frame before sending any SDK writes; overrides win over effects."""
+        if pixels is None and not patch:
+            self.solid(group, background)
+            return
+        frame = list(pixels) if pixels is not None else [background] * sum(PIXEL_LAYOUTS[group])
+        for index, color in (patch or {}).items():
+            frame[index] = color
+        self.pixels(group, frame, background)
 
-        initial = {
-            group: self.current.get(group, color)
-            for group, color in target.items()
-        }
+    def apply_profile(self, name, duration=0):
+        target, patches = load_profile_scene(name)
+        initial = {group: self.current.get(group, color) for group, color in target.items()}
+        previous = dict(self.last)
 
         if duration > 0:
-
             def frame(elapsed):
+                progress = elapsed / duration
                 for group, color in target.items():
-                    self.solid(
-                        group,
-                        interpolate(
-                            initial[group],
-                            color,
-                            elapsed / duration
-                        )
-                    )
-
+                    background = interpolate(initial[group], color, progress)
+                    patch = patches.get(group)
+                    prior = previous.get(group)
+                    if patch or (prior and prior[0] == "pixels"):
+                        count = sum(PIXEL_LAYOUTS[group])
+                        end = [color] * count
+                        for index, value in (patch or {}).items():
+                            end[index] = value
+                        start = (prior[1] if prior and prior[0] == "pixels"
+                                 else [initial[group]] * count if prior else end)
+                        self.pixels(group, [interpolate(a, b, progress) for a, b in zip(start, end)], background)
+                    else:
+                        self.solid(group, background)
             run_clock(duration, frame)
 
         for group, color in target.items():
-            self.solid(group, color)
+            self.render_group(group, color, patches.get(group))
 
         self.profile = name
-
         log(f"Profile established: {name}")
 
     def play(self, name):
         sequence = load_sequence(name)
+        overrides = target_tracks(sequence.get("targets", {}), sequence["duration"])
 
         effects = {
             effect["group"]: SparkleEffect(
                 effect,
-                CONFIG["pixel_layouts"][effect["group"]]
+                PIXEL_LAYOUTS[effect["group"]]
             )
             for effect in sequence.get("effects", [])
         }
@@ -644,29 +885,12 @@ class LightingEngine:
         self.profile = None
 
         def frame(elapsed):
-
+            patches = address_patches(overrides, elapsed)
             for group, frames in sequence["tracks"].items():
-
-                background = keyframe_color(
-                    frames,
-                    elapsed
-                )
-
+                background = keyframe_color(frames, elapsed)
                 effect = effects.get(group)
-
-                if effect and effect.active(elapsed):
-
-                    self.pixels(
-                        group,
-                        effect.render(
-                            elapsed,
-                            background
-                        ),
-                        background
-                    )
-
-                else:
-                    self.solid(group, background)
+                pixels = effect.render(elapsed, background) if effect and effect.active(elapsed) else None
+                self.render_group(group, background, patches.get(group), pixels)
 
         try:
             run_clock(
@@ -848,11 +1072,8 @@ def serve(engine):
                                 "system": CONFIG["system"],
                                 "profile": engine.profile,
                                 "scheduled_profile": slot,
-                                "controllers": sum(
-                                    len(devices)
-                                    for devices in
-                                    engine.devices.values()
-                                ),
+                                "controllers": len(engine.controllers),
+                                "zones": len(engine.targets),
                             }
 
                         elif command == "play":
@@ -937,6 +1158,9 @@ def remote_command(command, name=None):
 
 def validate():
 
+    print(f"[PASS] Zone mapping: {len(ZONES)} zones, {len(CONTROLLERS)} controllers")
+    print(f"[PASS] Device addressing: {len(ADDRESSES.active)} active, {len(ADDRESSES.definitions) - len(ADDRESSES.active)} disabled")
+
     for path in sorted(
         (ROOT / "profiles").glob("*.json")
     ):
@@ -994,6 +1218,7 @@ COMMANDS
 
   status             Display engine status
   list               List available sequences
+  addresses          List configured device and pixel addresses (offline)
   play <sequence>    Execute a lighting sequence
   profile <name>     Apply a lighting profile
   validate           Validate configuration files
@@ -1080,6 +1305,12 @@ def main():
 
     if command == "validate":
         validate()
+        return 0
+
+    if command == "addresses":
+        for name, address in sorted(ADDRESSES.addresses.items()):
+            state = "active" if address.enabled else "disabled"
+            print(f"{name:45} {state:8} {address.device}")
         return 0
 
     if command == "list":

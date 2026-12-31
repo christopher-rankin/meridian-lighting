@@ -3,6 +3,7 @@ import copy
 import io
 import json
 import socket
+import shutil
 import tempfile
 import threading
 import time
@@ -17,10 +18,15 @@ from src import engine
 
 
 ROOT = Path(__file__).resolve().parents[1]
+BASELINE = ROOT / "tests/fixtures/baseline"
 
 
 class EngineTests(unittest.TestCase):
     def setUp(self):
+        # Never discover operator-installed profiles or sequences in a baseline test.
+        root_patch = patch.object(engine, "ROOT", BASELINE)
+        root_patch.start()
+        self.addCleanup(root_patch.stop)
         engine.configure(ROOT / "config/engine.example.json")
 
     def test_baseline_config(self):
@@ -29,13 +35,31 @@ class EngineTests(unittest.TestCase):
         for name in ("blue-horizon", "dark-horizon"):
             self.assertEqual(engine.load_sequence(name)["duration"], 16.0)
 
+    def test_custom_scenes_do_not_contaminate_baseline_validation(self):
+        # A user may install example scenes that reference aliases absent from
+        # the sanitized baseline map. Runtime validation must still reject them.
+        with tempfile.TemporaryDirectory() as directory:
+            custom = Path(directory)
+            shutil.copytree(BASELINE / "profiles", custom / "profiles")
+            shutil.copytree(BASELINE / "sequences", custom / "sequences")
+            for kind in ("profiles", "sequences"):
+                shutil.copyfile(ROOT / "examples" / "keystone" / kind / "assimilated.json",
+                                custom / kind / "assimilated.json")
+            with patch.object(engine, "ROOT", custom), redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(ValueError, "Unknown lighting address: cpu.ring"):
+                    engine.validate()
+            # Baseline fixtures remain isolated, and cleanup restores ROOT.
+            self.assertEqual(engine.ROOT, BASELINE)
+            with redirect_stdout(io.StringIO()):
+                engine.validate()
+
     def test_invalid_engine_config(self):
         for mutate in (
             lambda c: c.update(fps=0),
             lambda c: c.update(fps=float("nan")),
             lambda c: c["sdk"].update(port=65536),
-            lambda c: c["hardware"].update(wraith=[]),
-            lambda c: c["pixel_layouts"].update(ambient=[30, 0]),
+            lambda c: c["zones"]["wraith"].update(members=[]),
+            lambda c: c["controllers"]["aura-terminal"].update(zone_lengths=[30, -1]),
             lambda c: c["schedule"].update(day_start="25:00"),
             lambda c: c["schedule"].update(day_start="23:00"),
             lambda c: c["schedule"]["boot"].update(day={"sequence": "blue-horizon", "profile": "day"}),
@@ -109,15 +133,20 @@ class EngineTests(unittest.TestCase):
 
     def test_mocked_hardware_playback(self):
         class Device:
-            def __init__(self, idx, selector, zone_lengths):
+            def __init__(self, idx, selector, zone_lengths, zone_names=None):
                 self.device_id = idx
                 self.name = selector["name"]
                 self.metadata = SimpleNamespace(serial=selector.get("serial", ""),
                                                 location="address " + selector.get("address", ""))
-                self.zones = [SimpleNamespace(leds=[None] * n) for n in zone_lengths]
-                self.leds = [None] * sum(zone_lengths)
+                self.leds = [SimpleNamespace(id=i) for i in range(sum(zone_lengths))]
+                self.zones = []
+                offset = 0
+                for i, n in enumerate(zone_lengths):
+                    self.zones.append(SimpleNamespace(leds=self.leds[offset:offset+n], name=zone_names[i] if zone_names else str(i)))
+                    offset += n
                 self.color = None
                 self.mode = None
+                self.modes = [SimpleNamespace(name="Direct", color_mode=engine.ModeColors.PER_LED)]
                 self.pixel_updates = 0
             def set_mode(self, mode):
                 self.mode = mode
@@ -127,9 +156,8 @@ class EngineTests(unittest.TestCase):
                 self.pixel_updates += 1
 
         devices = []
-        for group, selectors in engine.CONFIG["hardware"].items():
-            for selector in selectors:
-                devices.append(Device(len(devices), selector, engine.CONFIG["pixel_layouts"].get(group, [5])))
+        for definition in engine.CONTROLLERS.values():
+            devices.append(Device(len(devices), definition["selector"], definition.get("zone_lengths", [5]), definition.get("zone_names")))
 
         sdk = SimpleNamespace(devices=list(reversed(devices)), disconnect=lambda: None)
 
@@ -177,7 +205,8 @@ class EngineTests(unittest.TestCase):
             self.skipTest("Unix sockets are unavailable in this restricted environment")
         class FakeEngine:
             profile = None
-            devices = {"ambient": [object()]}
+            controllers = {"ambient": object()}
+            targets = {"ambient": [object()]}
             def apply_profile(self, name, duration=0):
                 self.profile = name
             def play(self, name):
