@@ -12,7 +12,7 @@ from unittest.mock import patch
 from src import engine
 from src.effects import ProceduralEffect
 from examples.keystone.staging.prepare_rapid_assimilation import (
-    prepare, device_timings, CORE_TIMELINE,
+    prepare, device_timings, CORE_TIMELINE, COLLECTIVE_SPECTRUM, spectrum_trail,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -324,6 +324,112 @@ class MeltIsolationTests(unittest.TestCase):
              patch.object(engine,"run_clock",side_effect=clock), redirect_stdout(io.StringIO()):
             instance.play(core.stem)
         final.assert_called_once_with("rapid-assimilation")
+
+    def test_collective_spectrum_preserves_routed_core_and_original_files(self):
+        # Exercise a per-device trail override and an ambient zone keyframe.
+        cfg = self.source["effects"][0]
+        cfg["devices"][0]["trail"] = copy.deepcopy(cfg["trail"])
+        cfg["devices"][0]["leading_color"] = "#58E82A"
+        cfg["devices"][0]["trailing_color"] = "#000800"
+        self.source["tracks"]["motherboard"].insert(-1, [5, [0, 24, 0]])
+        self.write("sequences/rapid-assimilation.json", self.source)
+        with redirect_stdout(io.StringIO()):
+            routed = prepare(self.root, "routed", True)
+            core = prepare(self.root, "routed-core")
+            snapshots = {path: path.read_bytes() for folder in ("profiles", "sequences")
+                         for path in (self.root / folder).glob("*.json")}
+            spectrum = prepare(self.root, "collective-spectrum")
+            self.assertEqual(prepare(self.root, "collective-spectrum"), spectrum)
+        for path, content in snapshots.items():
+            self.assertEqual(path.read_bytes(), content)
+        self.assertTrue(routed.exists())
+        self.assertEqual(spectrum.stem, "rapid-assimilation-collective-spectrum")
+        old = engine.load_sequence(core.stem)
+        scene = engine.load_sequence(spectrum.stem)
+        self.assertEqual(scene["duration"], 8.5)
+        self.assertEqual(scene["final_profile"], spectrum.stem)
+        self.assertEqual(engine.load_profile(spectrum.stem), {g:(4,8,0) for g in engine.GROUPS})
+        for group, frames in scene["tracks"].items():
+            self.assertEqual([f[0] for f in frames], [f[0] for f in old["tracks"][group]])
+            self.assertEqual(frames[0], old["tracks"][group][0])
+        self.assertEqual(scene["tracks"]["motherboard"][-2], [5,[20,32,6]])
+        effect = self.compile(scene["effects"][0])
+        baseline = self.compile(old["effects"][0])
+        for attr in ("arrivals", "settle_times", "locations", "active_locations", "trail_ranks", "opacities"):
+            self.assertEqual(getattr(effect, attr), getattr(baseline, attr))
+        self.assertEqual(effect.duration, 8)
+        self.assertEqual(effect.flash.color, (210,230,92))
+        self.assertEqual(effect.flash.duration, 0.5)
+        for new, previous in zip(effect.energy_trails, baseline.energy_trails):
+            self.assertEqual(new.total, previous.total)
+            self.assertEqual(new.unit, previous.unit)
+            self.assertEqual([stage[0] for stage in new.stages],
+                             [(164,200,50),(105,140,32),(48,68,12),(4,8,0)])
+        for new, previous in zip(scene["effects"][0]["devices"], old["effects"][0]["devices"]):
+            for key in ("address", "start_pixels", "start_pixel", "seed", "speed",
+                        "delay", "root", "spread", "spread_to", "handoff"):
+                self.assertEqual(new.get(key), previous.get(key))
+        bars = {engine.ADDRESSES.locations[k]
+                for name in ("motherboard01.rgb", "motherboard02.rgb")
+                for k in engine.ADDRESSES.resolve(name).keys}
+        instance = engine.LightingEngine.__new__(engine.LightingEngine)
+        instance.last, instance.current = {}, {}
+        output, settled = {}, set()
+        arrivals = dict(zip(effect.locations, effect.arrivals))
+        def pixels(group, colors, background):
+            output[group] = tuple(colors)
+        def clock(duration, callback):
+            self.assertEqual(duration, 8.5)
+            for tick in range(256):
+                t = tick/30
+                callback(t)
+                if t <= 8:
+                    self.assertEqual({output[g][i] for g,i in bars}, {(0,0,0)})
+                    self.assertTrue(all(output[g][i] == (4,8,0) for g,i in settled))
+                    settled.update((g,i) for (g,i), arrival in arrivals.items()
+                                   if arrival <= t and output[g][i] == (4,8,0))
+                if 243 <= tick <= 246:
+                    self.assertEqual({output[g][i] for g,i in bars | set(arrivals)}, {(210,230,92)})
+                if tick == 250:
+                    self.assertEqual(len({output[g][i] for g,i in bars | set(arrivals)}), 1)
+                if tick == 255:
+                    self.assertEqual({rgb for colors in output.values() for rgb in colors}, {(4,8,0)})
+            self.assertEqual(len(settled),216)
+        with patch.object(instance,"pixels",side_effect=pixels), \
+             patch.object(instance,"apply_profile") as final, \
+             patch.object(engine,"run_clock",side_effect=clock), redirect_stdout(io.StringIO()):
+            instance.play(spectrum.stem)
+        final.assert_called_once_with(spectrum.stem)
+
+    def test_collective_spectrum_trail_budget_and_conflict(self):
+        # A short final pixel stage borrows width from the previous stage.
+        short = [{"color":"#58E82A","pixels":1},
+                 {"color":"#147224","pixels":2,"hold":1},
+                 {"color":"#000800","pixels":1}]
+        new = spectrum_trail(short)
+        self.assertEqual(sum(s["pixels"] + s.get("hold",0) for s in new),5)
+        self.assertEqual([s["color"] for s in new], [COLLECTIVE_SPECTRUM[k] for k in
+                         ("leading","intermediate","residual","settled")])
+        time = [{"color":"#58E82A","seconds":0.1},
+                {"color":"#147224","seconds":0.2,"hold":0.1},
+                {"color":"#000800","seconds":0.4,"hold":0.2}]
+        new = spectrum_trail(time)
+        self.assertAlmostEqual(sum(s["seconds"] + s.get("hold",0) for s in time),
+                               sum(s["seconds"] + s.get("hold",0) for s in new))
+        name = "rapid-assimilation-collective-spectrum"
+        profile = self.root / "profiles" / (name + ".json")
+        scene = self.root / "sequences" / (name + ".json")
+        scene.write_text("custom scene")
+        with self.assertRaises(FileExistsError):
+            prepare(self.root, "collective-spectrum")
+        self.assertFalse(profile.exists())
+        self.assertEqual(scene.read_text(), "custom scene")
+        scene.unlink()
+        profile.write_text("custom profile")
+        with self.assertRaises(FileExistsError):
+            prepare(self.root, "collective-spectrum")
+        self.assertFalse(scene.exists())
+        self.assertEqual(profile.read_text(), "custom profile")
 
     def test_routed_core_preserves_existing_scene_on_incompatible_tail(self):
         self.source["effects"][0]["settle_duration"] = 3

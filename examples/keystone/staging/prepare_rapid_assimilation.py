@@ -10,7 +10,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from src import engine
-from src.effects import ProceduralEffect, normalize_melt_config
+from src.effects import ProceduralEffect, normalize_melt_config, color
 
 
 # Logical choreography: (first arrival, final settling deadline). The fan
@@ -113,17 +113,130 @@ def verify_routed_core(effect):
     return timings
 
 
+COLLECTIVE_SPECTRUM = {
+    "flash": "#D2E65C",
+    "leading": "#A4C832",
+    "intermediate": "#698C20",
+    "residual": "#30440C",
+    "settled": "#040800",
+    "ambient": "#142006",
+}
+
+
+def spectrum_trail(trail):
+    """Recolor the original energy envelope, splitting its last decay if needed."""
+    stages = copy.deepcopy(trail)
+    if len(stages) == 3:
+        # Preserve the total pixel/time budget, including existing holds.
+        unit = "pixels" if "pixels" in stages[-1] else "seconds"
+        split = 2 if unit == "pixels" else 0
+        index = 2
+        if unit == "pixels" and stages[index][unit] < split:
+            index = 1
+        width = stages[index][unit]
+        if width <= 0 or (unit == "pixels" and width < split):
+            raise ValueError("Collective Spectrum needs room for a secondary trail stage")
+        first = width // 2 if unit == "pixels" else width / 2
+        previous = stages[index]
+        extra = dict(previous)
+        extra[unit] = first
+        if index == 2:
+            extra.pop("hold", None)
+        else:
+            previous.pop("hold", None)
+        previous[unit] = width - first
+        stages.insert(index, extra)
+    if len(stages) < 4:
+        raise ValueError("Collective Spectrum requires at least three original trail stages")
+    for i, stage in enumerate(stages):
+        role = ("leading" if i == 0 else "intermediate" if i == 1 else
+                "settled" if i == len(stages)-1 else "residual")
+        stage["color"] = COLLECTIVE_SPECTRUM[role]
+    return stages
+
+
+def spectrum_melt(config):
+    if "trail" in config:
+        config["trail"] = spectrum_trail(config["trail"])
+    for name in ("edge_color", "leading_color"):
+        if name in config:
+            config[name] = COLLECTIVE_SPECTRUM["leading"]
+    for name in ("color", "trailing_color"):
+        if name in config:
+            config[name] = COLLECTIVE_SPECTRUM["settled"]
+
+
+def spectrum_track_color(value):
+    """Translate green zone/direct keyframes without altering pre-takeover blue."""
+    r, g, b = color(value)
+    if (r, g, b) == (0, 8, 0):
+        role = "settled"
+    elif g > max(r, b):
+        role = ("leading" if g >= 180 else "intermediate" if g >= 80 else
+                "residual" if g >= 35 else "ambient")
+    else:
+        return value
+    replacement = COLLECTIVE_SPECTRUM[role]
+    return list(color(replacement)) if isinstance(value, list) else replacement
+
+
+def apply_collective_spectrum(scene):
+    """Recolor the routed-core scene without changing any route or keyframe time."""
+    melt = scene["effects"][0]
+    if "trail" not in melt:
+        raise ValueError("Collective Spectrum requires the tuned multi-stage Melt trail")
+    spectrum_melt(melt)
+    for item in melt["devices"]:
+        spectrum_melt(item)
+    melt["completion_flash"]["color"] = COLLECTIVE_SPECTRUM["flash"]
+    for frames in scene["tracks"].values():
+        for frame in frames[1:]:
+            frame[1] = spectrum_track_color(frame[1])
+        # A constant previously settled background must match the new profile.
+        if len(frames) == 1 and color(frames[0][1]) == (0, 8, 0):
+            frames[0][1] = list(color(COLLECTIVE_SPECTRUM["settled"]))
+    for name, target in scene.get("targets", {}).items():
+        if name in ("motherboard01.rgb", "motherboard02.rgb"):
+            for frame in target["track"][2:4]:
+                frame[1] = COLLECTIVE_SPECTRUM["flash"]
+            target["track"][-1][1] = COLLECTIVE_SPECTRUM["settled"]
+        elif "track" in target:
+            for frame in target["track"][1:]:
+                frame[1] = spectrum_track_color(frame[1])
+            if len(target["track"]) == 1:
+                target["track"][0][1] = spectrum_track_color(target["track"][0][1])
+        elif "color" in target:
+            target["color"] = spectrum_track_color(target["color"])
+    scene["title"] = "Rapid Assimilation — Collective Spectrum"
+    scene["final_profile"] = "rapid-assimilation-collective-spectrum"
+    return {group: list(color(COLLECTIVE_SPECTRUM["settled"])) for group in sorted(engine.GROUPS)}
+
+
+def save_new_files(files, created):
+    """Preflight every destination; never overwrite a user's existing scene/profile."""
+    payloads = [(path, json.dumps(data, indent=2) + "\n") for path, data in files]
+    for path, content in payloads:
+        if path.exists() and path.read_text() != content:
+            raise FileExistsError(f"Refusing to overwrite {path}")
+    for path, content in payloads:
+        if not path.exists():
+            with path.open("x", encoding="utf-8") as stream:
+                created.append(path)
+                stream.write(content)
+
+
 def prepare(root, variant="continuous", statement_bars=False):
     engine.ROOT = root
     engine.configure(root / "config/engine.json")
     source = "rapid-assimilation"
-    if variant not in ("continuous", "flash", "routed", "routed-core"):
+    if variant not in ("continuous", "flash", "routed", "routed-core", "collective-spectrum"):
         raise ValueError("Unknown Rapid Assimilation variant")
     if statement_bars and variant == "continuous":
         raise ValueError("Statement bars require a completion flash")
-    if variant == "routed-core":
+    core_variant = variant in ("routed-core", "collective-spectrum")
+    if core_variant:
         statement_bars = True
-    destination = f"rapid-assimilation-{variant}" + ("-statement" if statement_bars and variant != "routed-core" else "")
+    destination = f"rapid-assimilation-{variant}" + ("-statement" if statement_bars and not core_variant else "")
     engine.load_sequence(source)
     scene = engine.read_json(engine.named_path("sequences", source))
     effects = scene.get("effects", [])
@@ -163,7 +276,7 @@ def prepare(root, variant="continuous", statement_bars=False):
             "timing": "extend_duration",
         }
         scene["title"] = "Rapid Assimilation — Completion Flash"
-    if variant in ("routed", "routed-core"):
+    if variant == "routed" or core_variant:
         # A demonstration of a logical path, not a physical wiring claim.
         # Keep original device ordering (and implicit random seeds).
         melt["propagation"] = "routed"
@@ -187,7 +300,7 @@ def prepare(root, variant="continuous", statement_bars=False):
             link(f"aura{i:02d}.argb", f"aura{i+1:02d}.argb")
         link("aura04.argb", "motherboard.argb.01")
         scene["title"] = "Rapid Assimilation — Routed Melt and Completion Flash"
-        if variant == "routed-core":
+        if core_variant:
             tune_routed_core(melt, effect)
             scene["title"] = "Rapid Assimilation — Routed Core and Completion Flash"
     if statement_bars:
@@ -217,32 +330,40 @@ def prepare(root, variant="continuous", statement_bars=False):
             }
         scene["title"] += " — Statement Bars"
     path = engine.named_path("sequences", destination)
-    content = json.dumps(scene, indent=2) + "\n"
-    created = False
-    if path.exists():
-        if path.read_text() != content:
-            raise FileExistsError(f"Refusing to overwrite {path}")
-    else:
-        with path.open("x", encoding="utf-8") as stream:
-            stream.write(content)
-        created = True
+    files = []
+    if variant == "collective-spectrum":
+        baseline = compile_effect(melt, scene["duration"])
+        profile = apply_collective_spectrum(scene)
+        files.append((engine.named_path("profiles", scene["final_profile"]), profile))
+    files.append((path, scene))
+    created = []
     try:
+        save_new_files(files, created)
         validated = engine.load_sequence(destination)
         compiled = ProceduralEffect(validated["effects"][0], validated["duration"],
                                     engine.PIXEL_LAYOUTS, engine.ADDRESSES,
                                     fps=engine.CONFIG["fps"])
-        if variant == "routed-core":
+        if core_variant:
             timings = verify_routed_core(compiled)
-            if compiled.edge_colors != effect.edge_colors or compiled.trail_colors != effect.trail_colors:
+            if variant == "collective-spectrum":
+                if (compiled.locations != baseline.locations or compiled.arrivals != baseline.arrivals
+                        or compiled.settle_times != baseline.settle_times
+                        or compiled.trail_ranks != baseline.trail_ranks
+                        or compiled.trail_colors != [color(COLLECTIVE_SPECTRUM["settled"])] * compiled.count):
+                    raise ValueError("Collective Spectrum must retain routed-core timing and settle to its own color")
+                if any(not a or not b or a.unit != b.unit or not math.isclose(a.total, b.total)
+                       for a, b in zip(compiled.energy_trails, baseline.energy_trails)):
+                    raise ValueError("Collective Spectrum must retain the routed-core trail budget")
+            elif compiled.edge_colors != effect.edge_colors or compiled.trail_colors != effect.trail_colors:
                 raise ValueError("Routed-core must retain the tuned palette")
         if set(compiled.active_locations) != expected:
             raise ValueError("Variant must assimilate every configured Melt target")
     except Exception:
-        if created:
-            path.unlink()
+        for new_path in reversed(created):
+            new_path.unlink()
         raise
     print(f"Validated {destination}: {validated['duration']:.2f} seconds, {len(expected)} Melt pixels")
-    if variant == "routed-core":
+    if core_variant:
         print(f'{"Device":24} {"First":>7} {"Covered":>9} {"Settled":>9}')
         for name, times in timings.items():
             print(f"{name:24} {times[0]:7.3f} {times[1]:9.3f} {times[2]:9.3f}")
@@ -255,7 +376,7 @@ def prepare(root, variant="continuous", statement_bars=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--variant", choices=("continuous", "flash", "routed", "routed-core"),
+    parser.add_argument("--variant", choices=("continuous", "flash", "routed", "routed-core", "collective-spectrum"),
                         default="continuous")
     parser.add_argument("--statement-bars", action="store_true",
                         help="Keep conventional motherboard RGB bars dark until the flash")

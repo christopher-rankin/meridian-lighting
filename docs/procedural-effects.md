@@ -566,6 +566,45 @@ flash peaks at 8.10s, holds to 8.20s, and settles at 8.50s.
 .venv/bin/python src/engine.py validate
 ```
 
+### Collective Spectrum staging variant
+
+`--variant collective-spectrum` creates a separate
+`sequences/rapid-assimilation-collective-spectrum.json` and matching
+`profiles/rapid-assimilation-collective-spectrum.json`. It uses the exact
+routed-core arrival schedule, device routes, random seeds, and eight-second
+Melt plus half-second statement flash. Existing files are unchanged.
+
+| Role | RGB hex |
+| --- | --- |
+| Collective Surge (flash) | `#D2E65C` |
+| Assimilation Front | `#A4C832` |
+| Nanoprobe Energy | `#698C20` |
+| Residual Energy | `#30440C` |
+| Collective Ambient | `#142006` |
+| Assimilated (settled) | `#040800` |
+
+The existing initial blue/black backgrounds, timing, and random leading-edge
+variation are retained. Three-stage trails are expanded by splitting the
+last decay (or the preceding stage if the last pixel stage is only one
+pixel), retaining the original total pixel/time budget and holds. Existing
+four-or-more-stage trails are recolored in place. Per-device trail and
+color overrides are recolored too. Low-energy green zone/direct keyframes
+use the ambient color when present; other green transitions use the new
+front, intermediate, or residual color according to their original green
+intensity. Non-green transition colors are retained. The separate final
+profile sets every zone to the dark olive settled color. Both RGB bars stay
+black until 8.00s and then use the new flash and rest colors. No hardware
+mapping or renderer changes are made.
+
+```sh
+.venv/bin/python examples/keystone/staging/prepare_rapid_assimilation.py --variant collective-spectrum
+.venv/bin/python src/engine.py validate
+```
+
+The same foreground test below can be used with
+`rapid-assimilation-collective-spectrum`. Compare against
+`rapid-assimilation-routed-core` without changing either profile.
+
 For a hardware test, stop the production Meridian Lighting service
 temporarily to avoid two writers, leave OpenRGB running, run the staging
 engine in the foreground, and restore the service afterward:
