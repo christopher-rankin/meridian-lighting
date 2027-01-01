@@ -523,6 +523,49 @@ zone tracks are retained for the six non-Melt SDK positions, while the
 Melt pixels are isolated. No physical DIMM ordering, strip length or
 additional Aura channel is inferred or enabled.
 
+### Routed-core staging variant
+
+Use `--variant routed-core` (statement bars are automatically included)
+to create the separate `rapid-assimilation-routed-core.json` scene.
+The original routed statement is not modified. This version uses the same
+origins, palette, trails, seeds, eight-second Melt and half-second flash,
+but tunes relative speeds and early, one-based pixel handoffs. The ring
+starts first, then DIMM 01 branches to the memory chain, fan and Aura
+chain. Each handoff starts the destination before its source is fully
+covered. Delays align the starts while the independent fronts continue.
+
+The helper compiles the actual local scene and prints first arrival, last
+arrival (coverage), and final settling deadline in seconds for each
+device. On the 216-pixel reference fixture with a one-second settle tail:
+
+| Device | Starts | Covered | Settled |
+| --- | ---: | ---: | ---: |
+| CPU ring | 0.00 | 6.80 | 7.80 |
+| DIMM 01 | 0.80 | 6.25 | 7.25 |
+| DIMM 02 | 1.30 | 6.45 | 7.45 |
+| DIMM 03 | 1.80 | 6.65 | 7.65 |
+| DIMM 04 | 2.25 | 7.00 | 8.00 |
+| Fan | 1.45 | 1.45 | 2.45 |
+| Aura 00 | 1.55 | 3.20 | 4.20 |
+| Aura 01 | 2.20 | 3.80 | 4.80 |
+| Aura 02 | 2.85 | 4.40 | 5.40 |
+| Aura 03 | 3.50 | 5.00 | 6.00 |
+| Aura 04 | 4.15 | 5.45 | 6.45 |
+| Case/motherboard ARGB | 4.80 | 5.95 | 6.95 |
+
+All five core devices must be covered and settled after every peripheral.
+Incompatible local settle windows or missed deadlines are rejected instead
+of changing the palette. The table is a compiled reference, not measured
+hardware latency; local pixel counts and frame rate determine whether
+individual arrivals can be rendered on separate frames. Fixed duration
+retains priority. The RGB bars remain dark until 8.00s, and the common
+flash peaks at 8.10s, holds to 8.20s, and settles at 8.50s.
+
+```sh
+.venv/bin/python examples/keystone/staging/prepare_rapid_assimilation.py --variant routed-core
+.venv/bin/python src/engine.py validate
+```
+
 For a hardware test, stop the production Meridian Lighting service
 temporarily to avoid two writers, leave OpenRGB running, run the staging
 engine in the foreground, and restore the service afterward:

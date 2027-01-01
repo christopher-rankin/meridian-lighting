@@ -11,7 +11,9 @@ from unittest.mock import patch
 
 from src import engine
 from src.effects import ProceduralEffect
-from examples.keystone.staging.prepare_rapid_assimilation import prepare
+from examples.keystone.staging.prepare_rapid_assimilation import (
+    prepare, device_timings, CORE_TIMELINE,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -243,6 +245,93 @@ class MeltIsolationTests(unittest.TestCase):
                 final.assert_called_once_with("rapid-assimilation")
         with self.assertRaisesRegex(ValueError, "require a completion flash"):
             prepare(self.root, "continuous", statement_bars=True)
+
+    def test_routed_core_compiled_choreography_and_statement(self):
+        with redirect_stdout(io.StringIO()) as report:
+            original = prepare(self.root, "routed", True)
+            original_bytes = original.read_bytes()
+            core = prepare(self.root, "routed-core")
+            self.assertEqual(prepare(self.root, "routed-core", True), core)
+        self.assertEqual(original.read_bytes(), original_bytes)
+        self.assertEqual(core.stem, "rapid-assimilation-routed-core")
+        self.assertIn("Covered", report.getvalue())
+        scene = engine.load_sequence(core.stem)
+        previous = engine.load_sequence(original.stem)
+        self.assertEqual(scene["duration"], 8.5)
+        for key in ("tracks", "targets", "final_profile"):
+            self.assertEqual(scene[key], previous[key])
+        cfg = scene["effects"][0]
+        self.assertEqual(cfg["duration"], 8)
+        self.assertEqual(cfg["completion_flash"], previous["effects"][0]["completion_flash"])
+        effect = self.compile(cfg)
+        baseline = self.compile(previous["effects"][0])
+        self.assertEqual(effect.edge_colors, baseline.edge_colors)
+        self.assertEqual(effect.trail_colors, baseline.trail_colors)
+        self.assertEqual(effect.energy_trails, baseline.energy_trails)
+        self.assertEqual(effect.active_locations, baseline.active_locations)
+        self.assertFalse(effect.frame_spacing_limited)
+        timings = {name: device_timings(effect, name) for name in CORE_TIMELINE}
+        for name, (first, last, settled) in timings.items():
+            expected_first, expected_settled = CORE_TIMELINE[name]
+            self.assertAlmostEqual(first, expected_first)
+            self.assertAlmostEqual(settled, expected_settled if expected_settled is not None else 2.45)
+            self.assertAlmostEqual(last, settled - 1.0)
+        self.assertEqual(sorted(timings, key=lambda n: timings[n][2])[-5:],
+                         ["dimm01.argb", "dimm02.argb", "dimm03.argb",
+                          "wraith-ring.argb", "dimm04.argb"])
+        for item in cfg["devices"]:
+            if item["spread"] == "stop":
+                continue
+            self.assertEqual(item["handoff"]["when"], "pixel")
+            addr = engine.ADDRESSES.resolve(item["address"])
+            times = [effect.arrivals[effect.locations.index(engine.ADDRESSES.locations[k])]
+                     for k in addr.keys]
+            trigger = times[item["handoff"]["pixel"]-1]
+            self.assertLess(trigger, max(times))
+            for target in item["spread_to"]:
+                child = next(d for d in cfg["devices"] if
+                             engine.ADDRESSES.resolve(d["address"]).device ==
+                             engine.ADDRESSES.resolve(target).device)
+                self.assertAlmostEqual(device_timings(effect, target)[0], trigger + child["delay"])
+        # Inspect actual outgoing frames through the full sequence and flash.
+        bars = {engine.ADDRESSES.locations[k]
+                for name in ("motherboard01.rgb", "motherboard02.rgb")
+                for k in engine.ADDRESSES.resolve(name).keys}
+        instance = engine.LightingEngine.__new__(engine.LightingEngine)
+        instance.last, instance.current = {}, {}
+        output, settled_pixels = {}, set()
+        arrivals = dict(zip(effect.locations, effect.arrivals))
+        def pixels(group, colors, background):
+            output[group] = tuple(colors)
+        def clock(duration, callback):
+            self.assertEqual(duration, 8.5)
+            for tick in range(256):
+                t = tick / 30
+                callback(t)
+                if t <= 8:
+                    self.assertEqual({output[g][i] for g,i in bars}, {(0,0,0)})
+                    for g,i in settled_pixels:
+                        self.assertEqual(output[g][i], (0,8,0))
+                    settled_pixels.update((g,i) for (g,i), arrival in arrivals.items()
+                                          if arrival <= t and output[g][i] == (0,8,0))
+                if tick in (243, 244, 245, 246):
+                    self.assertEqual({output[g][i] for g,i in bars | set(arrivals)}, {(88,232,42)})
+                if tick == 255:
+                    self.assertEqual({output[g][i] for g,i in bars | set(arrivals)}, {(0,8,0)})
+            self.assertEqual(len(settled_pixels), 216)
+        with patch.object(instance,"pixels",side_effect=pixels), \
+             patch.object(instance,"apply_profile") as final, \
+             patch.object(engine,"run_clock",side_effect=clock), redirect_stdout(io.StringIO()):
+            instance.play(core.stem)
+        final.assert_called_once_with("rapid-assimilation")
+
+    def test_routed_core_preserves_existing_scene_on_incompatible_tail(self):
+        self.source["effects"][0]["settle_duration"] = 3
+        self.write("sequences/rapid-assimilation.json", self.source)
+        with self.assertRaisesRegex(ValueError, "cannot fit the routed-core timing"):
+            prepare(self.root, "routed-core")
+        self.assertFalse((self.root/"sequences/rapid-assimilation-routed-core.json").exists())
+        self.assertEqual(engine.read_json(self.root/"sequences/rapid-assimilation.json"), self.source)
 
     def test_rejects_overlapping_layers_by_physical_location(self):
         cfg = copy.deepcopy(self.source["effects"][0])

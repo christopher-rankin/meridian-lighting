@@ -2,6 +2,8 @@
 """Create a non-destructive isolated variant of Keystone's tuned staging scene."""
 
 import argparse
+import copy
+import math
 import json
 from pathlib import Path
 import sys
@@ -11,15 +13,117 @@ from src import engine
 from src.effects import ProceduralEffect, normalize_melt_config
 
 
+# Logical choreography: (first arrival, final settling deadline). The fan
+# has a single pixel, so its deadline is its start plus its existing tail.
+CORE_TIMELINE = {
+    "wraith-ring.argb": (0.0, 7.8),
+    "dimm01.argb": (0.8, 7.25),
+    "dimm02.argb": (1.3, 7.45),
+    "dimm03.argb": (1.8, 7.65),
+    "dimm04.argb": (2.25, 8.0),
+    "wraith-fan.argb": (1.45, None),
+    "aura00.argb": (1.55, 4.2),
+    "aura01.argb": (2.2, 4.8),
+    "aura02.argb": (2.85, 5.4),
+    "aura03.argb": (3.5, 6.0),
+    "aura04.argb": (4.15, 6.45),
+    "motherboard.argb.01": (4.8, 6.95),
+}
+
+
+def compile_effect(config, duration=8):
+    return ProceduralEffect(config, duration, engine.PIXEL_LAYOUTS,
+                            engine.ADDRESSES, fps=engine.CONFIG["fps"])
+
+
+def device_timings(effect, name):
+    """Compiled absolute first/last arrival and latest decay deadline."""
+    address = engine.ADDRESSES.resolve(name)
+    indices = [effect.locations.index(engine.ADDRESSES.locations[key])
+               for key in address.keys]
+    first = min(effect.arrivals[i] for i in indices)
+    last = max(effect.arrivals[i] for i in indices)
+    settled = max(effect.arrivals[i] + effect.settle_times[i] for i in indices)
+    return tuple(t + effect.start for t in (first, last, settled))
+
+
+def tune_routed_core(melt, original):
+    """Use the actual renderer to choose early pixel handoffs, not guessed ranks."""
+    items = {engine.ADDRESSES.resolve(item["address"]).device: (ordinal, item)
+             for ordinal, item in enumerate(melt["devices"])}
+    names = {engine.ADDRESSES.resolve(name).device: name for name in CORE_TIMELINE}
+    trigger = {}
+    for name, (start, deadline) in CORE_TIMELINE.items():
+        address = engine.ADDRESSES.resolve(name)
+        ordinal, item = items[address.device]
+        count = len(address.keys)
+        first_index = original.locations.index(engine.ADDRESSES.locations[address.keys[0]])
+        settle = original.settle_times[first_index]
+        item["delay"] = max(0.0, start - trigger.get(address.device, 0.0))
+        if deadline is None:
+            if count != 1:
+                raise ValueError(f"Expected one pixel on {name}")
+            continue
+        travel = deadline - start - settle
+        if count <= 1 or travel <= 0:
+            raise ValueError(f"{name} cannot fit the routed-core timing with its existing pixel count and trail")
+        item["speed"] = (count - 1) / travel
+        if item["spread"] == "stop":
+            continue
+
+        # A single-device parallel compile with the same seed, trail and
+        # travel budget yields the exact local arrival times of the routed
+        # scheduler at the desired scale. Delay and route fields are excluded.
+        local = copy.deepcopy(normalize_melt_config(melt))
+        local.pop("completion_flash", None)
+        local_item = {k: v for k, v in item.items()
+                      if k not in ("root", "spread", "spread_to", "handoff", "delay")}
+        local_item.setdefault("seed", local.get("seed", 0) + ordinal)
+        local_item.pop("settle_duration", None)
+        local_item["settle"] = settle
+        local.update(propagation="parallel", devices=[local_item], duration=travel + settle)
+        compiled = compile_effect(local, travel + settle)
+        destinations = [engine.ADDRESSES.resolve(dst).device for dst in item["spread_to"]]
+        earliest = min(CORE_TIMELINE[names[dst]][0] for dst in destinations)
+        # Choose the latest early pixel that leaves at least 50 ms for the
+        # branch. Never wait for the whole device to be covered.
+        candidates = [(arrival, index) for index, arrival in enumerate(compiled.arrivals)
+                      if arrival < travel and start + arrival <= earliest - 0.05]
+        if not candidates:
+            raise ValueError(f"No early pixel handoff fits {name}")
+        arrival, index = max(candidates)
+        item["handoff"] = {"when": "pixel", "pixel": index + 1}
+        for dst in destinations:
+            trigger[dst] = start + arrival
+
+
+def verify_routed_core(effect):
+    """Reject incompatible local timing rather than silently changing the palette."""
+    timings = {name: device_timings(effect, name) for name in CORE_TIMELINE}
+    for name, (start, deadline) in CORE_TIMELINE.items():
+        first, last, settled = timings[name]
+        if not math.isclose(first, start, abs_tol=1e-7) or (
+                deadline is not None and not math.isclose(settled, deadline, abs_tol=1e-7)):
+            raise ValueError(f"Compiled routed-core timing missed its deadline on {name}: {timings[name]}")
+    core = [name for name in timings if name.startswith("dimm") or name == "wraith-ring.argb"]
+    other = [name for name in timings if name not in core]
+    for column in (1, 2):
+        if min(timings[name][column] for name in core) <= max(timings[name][column] for name in other):
+            raise ValueError("The CPU ring and every DIMM must finish after every peripheral")
+    return timings
+
+
 def prepare(root, variant="continuous", statement_bars=False):
     engine.ROOT = root
     engine.configure(root / "config/engine.json")
     source = "rapid-assimilation"
-    if variant not in ("continuous", "flash", "routed"):
+    if variant not in ("continuous", "flash", "routed", "routed-core"):
         raise ValueError("Unknown Rapid Assimilation variant")
     if statement_bars and variant == "continuous":
         raise ValueError("Statement bars require a completion flash")
-    destination = f"rapid-assimilation-{variant}" + ("-statement" if statement_bars else "")
+    if variant == "routed-core":
+        statement_bars = True
+    destination = f"rapid-assimilation-{variant}" + ("-statement" if statement_bars and variant != "routed-core" else "")
     engine.load_sequence(source)
     scene = engine.read_json(engine.named_path("sequences", source))
     effects = scene.get("effects", [])
@@ -59,7 +163,7 @@ def prepare(root, variant="continuous", statement_bars=False):
             "timing": "extend_duration",
         }
         scene["title"] = "Rapid Assimilation — Completion Flash"
-    if variant == "routed":
+    if variant in ("routed", "routed-core"):
         # A demonstration of a logical path, not a physical wiring claim.
         # Keep original device ordering (and implicit random seeds).
         melt["propagation"] = "routed"
@@ -83,6 +187,9 @@ def prepare(root, variant="continuous", statement_bars=False):
             link(f"aura{i:02d}.argb", f"aura{i+1:02d}.argb")
         link("aura04.argb", "motherboard.argb.01")
         scene["title"] = "Rapid Assimilation — Routed Melt and Completion Flash"
+        if variant == "routed-core":
+            tune_routed_core(melt, effect)
+            scene["title"] = "Rapid Assimilation — Routed Core and Completion Flash"
     if statement_bars:
         # Reserve the complete half-second flash in the authored scene so
         # ordinary direct keyframes may extend past the Melt's eight seconds.
@@ -124,6 +231,10 @@ def prepare(root, variant="continuous", statement_bars=False):
         compiled = ProceduralEffect(validated["effects"][0], validated["duration"],
                                     engine.PIXEL_LAYOUTS, engine.ADDRESSES,
                                     fps=engine.CONFIG["fps"])
+        if variant == "routed-core":
+            timings = verify_routed_core(compiled)
+            if compiled.edge_colors != effect.edge_colors or compiled.trail_colors != effect.trail_colors:
+                raise ValueError("Routed-core must retain the tuned palette")
         if set(compiled.active_locations) != expected:
             raise ValueError("Variant must assimilate every configured Melt target")
     except Exception:
@@ -131,6 +242,12 @@ def prepare(root, variant="continuous", statement_bars=False):
             path.unlink()
         raise
     print(f"Validated {destination}: {validated['duration']:.2f} seconds, {len(expected)} Melt pixels")
+    if variant == "routed-core":
+        print(f'{"Device":24} {"First":>7} {"Covered":>9} {"Settled":>9}')
+        for name, times in timings.items():
+            print(f"{name:24} {times[0]:7.3f} {times[1]:9.3f} {times[2]:9.3f}")
+        if compiled.frame_spacing_limited:
+            print("Some pixel arrivals are closer than one configured frame; duration takes priority.")
     print(f"Saved {path}; original sequence, configuration and profile unchanged.")
     return path
 
@@ -138,7 +255,7 @@ def prepare(root, variant="continuous", statement_bars=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--variant", choices=("continuous", "flash", "routed"),
+    parser.add_argument("--variant", choices=("continuous", "flash", "routed", "routed-core"),
                         default="continuous")
     parser.add_argument("--statement-bars", action="store_true",
                         help="Keep conventional motherboard RGB bars dark until the flash")
