@@ -11,13 +11,15 @@ from src import engine
 from src.effects import ProceduralEffect, normalize_melt_config
 
 
-def prepare(root, variant="continuous"):
+def prepare(root, variant="continuous", statement_bars=False):
     engine.ROOT = root
     engine.configure(root / "config/engine.json")
     source = "rapid-assimilation"
     if variant not in ("continuous", "flash", "routed"):
         raise ValueError("Unknown Rapid Assimilation variant")
-    destination = f"rapid-assimilation-{variant}"
+    if statement_bars and variant == "continuous":
+        raise ValueError("Statement bars require a completion flash")
+    destination = f"rapid-assimilation-{variant}" + ("-statement" if statement_bars else "")
     engine.load_sequence(source)
     scene = engine.read_json(engine.named_path("sequences", source))
     effects = scene.get("effects", [])
@@ -81,6 +83,32 @@ def prepare(root, variant="continuous"):
             link(f"aura{i:02d}.argb", f"aura{i+1:02d}.argb")
         link("aura04.argb", "motherboard.argb.01")
         scene["title"] = "Rapid Assimilation — Routed Melt and Completion Flash"
+    if statement_bars:
+        # Reserve the complete half-second flash in the authored scene so
+        # ordinary direct keyframes may extend past the Melt's eight seconds.
+        flash = melt["completion_flash"]
+        start = melt["start"] + melt["duration"]
+        peak = round(start + flash["rise"], 9)
+        fall = round(peak + flash["hold"], 9)
+        end = round(fall + flash["fall"], 9)
+        scene["duration"] = end
+        targets = scene.setdefault("targets", {})
+        for name in ("motherboard01.rgb", "motherboard02.rgb"):
+            address = engine.ADDRESSES.resolve(name)
+            if engine.ADDRESSES.definitions[address.device]["type"] != "rgb":
+                raise ValueError(f"Expected a conventional RGB endpoint: {name}")
+            # Remove an existing spelling of this same target, but leave all
+            # other direct targets intact. No ARGB Melt endpoint is changed.
+            for old in list(targets):
+                if engine.ADDRESSES.resolve(old).identity == address.identity:
+                    del targets[old]
+            targets[name] = {
+                "effect": "direct",
+                "track": [[0, "#000000"], [start, "#000000"],
+                          [peak, flash["color"]], [fall, flash["color"]],
+                          [end, "#000800"]],
+            }
+        scene["title"] += " — Statement Bars"
     path = engine.named_path("sequences", destination)
     content = json.dumps(scene, indent=2) + "\n"
     created = False
@@ -112,5 +140,7 @@ if __name__ == "__main__":
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--variant", choices=("continuous", "flash", "routed"),
                         default="continuous")
+    parser.add_argument("--statement-bars", action="store_true",
+                        help="Keep conventional motherboard RGB bars dark until the flash")
     args = parser.parse_args()
-    prepare(args.root.resolve(), args.variant)
+    prepare(args.root.resolve(), args.variant, args.statement_bars)

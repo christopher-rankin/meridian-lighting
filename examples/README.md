@@ -100,6 +100,9 @@ isolated copy of an existing locally tuned eight-second full-system scene.
 Use `--variant flash` for the original propagation followed by a 0.50s flash,
 or `--variant routed` for explicit device chains/branches followed by the
 same flash. The new variants each run for 8.50 seconds.
+Add `--statement-bars` to either to generate a separate scene with the
+two conventional motherboard RGB headers dark until the completion flash,
+then synchronized with its peak and fade.
 It needs the staging checkout's actual mapping and scene; it deliberately
 does not enable pending hardware in the sanitized example. See the
 [procedural effects guide](../docs/procedural-effects.md#keystone-repeat-the-eight-second-staging-test).

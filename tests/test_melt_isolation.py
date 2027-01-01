@@ -191,6 +191,59 @@ class MeltIsolationTests(unittest.TestCase):
         self.assertAlmostEqual(min(times(converged,"motherboard.argb.01")),earliest)
         self.assertEqual(len(set(times(converged,"motherboard.argb.01"))),30)
 
+    def test_statement_bars_join_only_completion_flash(self):
+        bars = {engine.ADDRESSES.locations[key]
+                for name in ("motherboard01.rgb", "motherboard02.rgb")
+                for key in engine.ADDRESSES.resolve(name).keys}
+        self.assertEqual(len(bars), 2)
+        for variant in ("flash", "routed"):
+            with self.subTest(variant=variant), redirect_stdout(io.StringIO()):
+                old = prepare(self.root, variant)
+                statement = prepare(self.root, variant, statement_bars=True)
+                scene = engine.load_sequence(statement.stem)
+                previous = engine.load_sequence(old.stem)
+                self.assertEqual(scene["duration"], 8.5)
+                self.assertEqual(scene["effects"], previous["effects"])
+                self.assertEqual(scene["tracks"], previous["tracks"])
+                self.assertEqual(scene["final_profile"], previous["final_profile"])
+                self.assertEqual(prepare(self.root, variant, True), statement)
+                instance = engine.LightingEngine.__new__(engine.LightingEngine)
+                instance.last, instance.current = {}, {}
+                output = {}
+                def pixels(group, colors, background):
+                    output[group] = tuple(colors)
+                effect = self.compile(scene["effects"][0])
+                case = engine.ADDRESSES.resolve("case.argb.01")
+                group, index = engine.ADDRESSES.locations[case.keys[0]]
+                def clock(duration, callback):
+                    self.assertEqual(duration, 8.5)
+                    for t in (0, 1.6, 2.4, 3.2, 7.99, 8, 8.05,
+                              8.1, 8.15, 8.2, 8.3, 8.4, 8.5):
+                        callback(t)
+                        actual = {output[g][i] for g,i in bars}
+                        if t <= 8:
+                            expected = (0,0,0)
+                        elif t < 8.1:
+                            expected = engine.interpolate((0,0,0),(88,232,42),(t-8)/0.1)
+                        else:
+                            expected = output[group][index]
+                        self.assertEqual(actual, {expected})
+                        if t == 8.15:
+                            self.assertEqual(actual, {(88,232,42)})
+                        if t == 8.5:
+                            self.assertEqual(actual, {(0,8,0)})
+                        # Every reached ARGB pixel retains the original Melt.
+                        for g,i,rgb,_ in effect.render(t):
+                            self.assertEqual(output[g][i], rgb)
+                with patch.object(instance,"pixels",side_effect=pixels), \
+                     patch.object(instance,"solid"), \
+                     patch.object(instance,"apply_profile") as final, \
+                     patch.object(engine,"run_clock",side_effect=clock):
+                    instance.play(statement.stem)
+                final.assert_called_once_with("rapid-assimilation")
+        with self.assertRaisesRegex(ValueError, "require a completion flash"):
+            prepare(self.root, "continuous", statement_bars=True)
+
     def test_rejects_overlapping_layers_by_physical_location(self):
         cfg = copy.deepcopy(self.source["effects"][0])
         cfg["isolate"] = True

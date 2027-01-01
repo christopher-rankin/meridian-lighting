@@ -506,6 +506,18 @@ speeds. Use `--variant flash` to create
 demo plus the same pulse). The routed variant changes the propagation mode
 and handoffs intentionally but keeps all local device origins, speeds and
 palette values. Both take 8.50 seconds and retain the original final profile.
+
+For a finishing statement with conventional (non-addressable) RGB bars,
+append `--statement-bars` to either the flash or routed variant command.
+This creates separate `rapid-assimilation-flash-statement` and
+`rapid-assimilation-routed-statement` scenes. The two conventional
+motherboard RGB endpoints stay black until the flash begins at 8.00s,
+rise to the shared flash color by 8.10s, hold through 8.20s, then follow
+the same smooth fall as the ARGB Melt to `#000800` at 8.50s.
+The scene's authored duration includes the flash so its direct-target
+keyframes can cover the full interval; Melt still propagates for eight
+seconds. All other zone tracks and Melt targets remain unchanged.
+The original demo files are preserved.
 It refuses to overwrite a different existing file. The original
 zone tracks are retained for the six non-Melt SDK positions, while the
 Melt pixels are isolated. No physical DIMM ordering, strip length or
