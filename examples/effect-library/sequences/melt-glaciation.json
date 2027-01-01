@@ -1,0 +1,99 @@
+{
+  "title": "Glaciation \u2014 Multi-origin Melt",
+  "duration": 18,
+  "final_profile": "melt-glaciation",
+  "tracks": {
+    "first": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ],
+    "second": [
+      [
+        0,
+        [
+          4,
+          8,
+          24
+        ]
+      ]
+    ]
+  },
+  "effects": [
+    {
+      "type": "melt",
+      "propagation": "parallel",
+      "start": 0,
+      "duration": 16,
+      "leading_color": "#B8F4FF",
+      "trailing_color": "#3159AA",
+      "settle_duration": 2,
+      "randomness": 0.5,
+      "variation": 0.12,
+      "seed": 47,
+      "persist": true,
+      "devices": [
+        {
+          "address": "first-strip",
+          "start_pixels": [
+            2,
+            6
+          ],
+          "speed": 1,
+          "randomness": 0.7
+        },
+        {
+          "address": "second-strip",
+          "start_pixels": [
+            1,
+            4
+          ],
+          "speed": 0.78,
+          "randomness": 0.85,
+          "leading_color": "#FFFFFF",
+          "trailing_color": "#528CB4",
+          "settle_duration": 3,
+          "trail": [
+            {
+              "color": "#FFFFFF",
+              "pixels": 1
+            },
+            {
+              "color": "#A5E9FF",
+              "pixels": 2,
+              "hold": 2,
+              "transition": "linear"
+            },
+            {
+              "color": "#528CB4",
+              "pixels": 4,
+              "transition": "smooth"
+            }
+          ]
+        }
+      ],
+      "trail": [
+        {
+          "color": "#B8F4FF",
+          "seconds": 0.15
+        },
+        {
+          "color": "#64B5F6",
+          "seconds": 0.45,
+          "hold": 0.55,
+          "transition": "smooth"
+        },
+        {
+          "color": "#3159AA",
+          "seconds": 0.85,
+          "transition": "linear"
+        }
+      ]
+    }
+  ]
+}

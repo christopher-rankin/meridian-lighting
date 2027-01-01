@@ -1,0 +1,99 @@
+{
+  "system": "example-effect-library",
+  "sdk": {
+    "host": "127.0.0.1",
+    "port": 6742
+  },
+  "fps": 30,
+  "controllers": {
+    "strip-a": {
+      "selector": {
+        "name": "REPLACE_WITH_FIRST_CONTROLLER"
+      },
+      "zone_lengths": [
+        8
+      ]
+    },
+    "strip-b": {
+      "selector": {
+        "name": "REPLACE_WITH_SECOND_CONTROLLER"
+      },
+      "zone_lengths": [
+        5
+      ]
+    }
+  },
+  "devices": {
+    "strip-a": {
+      "address": "demo.strip-a.argb",
+      "aliases": [
+        "first-strip"
+      ],
+      "type": "argb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "strip-a",
+        "sdk_zone": 0
+      },
+      "pixels": {
+        "count": 8
+      }
+    },
+    "strip-b": {
+      "address": "demo.strip-b.argb",
+      "aliases": [
+        "second-strip"
+      ],
+      "type": "argb",
+      "effect": "direct",
+      "mapping": {
+        "controller": "strip-b",
+        "sdk_zone": 0
+      },
+      "pixels": {
+        "count": 5,
+        "reverse": true
+      }
+    }
+  },
+  "zones": {
+    "first": {
+      "effect": "direct",
+      "members": [
+        {
+          "address": "first-strip"
+        }
+      ]
+    },
+    "second": {
+      "effect": "direct",
+      "members": [
+        {
+          "address": "second-strip"
+        }
+      ]
+    }
+  },
+  "schedule": {
+    "day_start": "08:00",
+    "night_start": "22:00",
+    "boot": {
+      "day": {
+        "profile": "day"
+      },
+      "night-watch": {
+        "profile": "night-watch"
+      }
+    },
+    "transitions": {
+      "day": {
+        "profile": "day",
+        "fade": 2
+      },
+      "night-watch": {
+        "profile": "night-watch",
+        "fade": 2
+      }
+    }
+  }
+}

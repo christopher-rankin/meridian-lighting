@@ -119,7 +119,7 @@ a constant color or a timed track with cosine keyframe interpolation:
 
 Target tracks start at zero, increase strictly and stay inside the sequence
 duration. Effective final target colors must match the final profile as well
-as the baseline zone tracks; otherwise validation fails. Profile fades
+as the baseline zone tracks; otherwise validation fails. A holding Melt may supply the terminal color instead; the composed final frame must match the profile. Profile fades
 interpolate from the last rendered pixel colors, not just the zone color.
 Keep Blackout target overrides absent or black.
 
@@ -127,13 +127,14 @@ Precedence is deterministic, independent of JSON key order (last layer wins):
 
 1. Zone profile color or sequence keyframe background.
 2. Active zone-level sparkle overlay.
-3. Whole-device direct color/keyframe.
-4. Individual-pixel direct color/keyframe.
+3. Procedural effects in array order (later overlapping layers win according to opacity).
+4. Whole-device direct color/keyframe.
+5. Individual-pixel direct color/keyframe.
 
 The engine composes the frame before writing to the SDK. Duplicate assignments
 via a primary name and alias are rejected even when colors agree. Direct
-target tracks and zone-level sparkle are supported; other procedural effects
-such as center-out, orbit and gradients remain future work. To sparkle only a
+target tracks, legacy sparkle and the [procedural effects library](procedural-effects.md)
+are supported. To sparkle only a
 named device, create a dedicated logical zone for it.
 
 ## Validation and migration

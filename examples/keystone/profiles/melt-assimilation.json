@@ -1,0 +1,41 @@
+{
+  "wraith": [
+    30,
+    62,
+    92
+  ],
+  "outer_memory": [
+    8,
+    18,
+    30
+  ],
+  "inner_memory": [
+    0,
+    0,
+    28
+  ],
+  "ambient": [
+    0,
+    1,
+    3
+  ],
+  "motherboard": [
+    0,
+    0,
+    0
+  ],
+  "targets": {
+    "wraith-ring.argb": {
+      "effect": "direct",
+      "color": "#004D05"
+    },
+    "aura00.argb": {
+      "effect": "direct",
+      "color": "#004D05"
+    },
+    "aura01.argb": {
+      "effect": "direct",
+      "color": "#004D05"
+    }
+  }
+}
