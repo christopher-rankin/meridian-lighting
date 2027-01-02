@@ -480,6 +480,74 @@ def flash_takeover(root, engine, helper, original_name):
     return name
 
 
+def collective_dread(root, engine, helper, takeover_name):
+    """Darken only the post-flash destination, leaving all Melt arrivals intact."""
+    from src.effects import color
+    original = engine.read_json(engine.named_path("sequences", takeover_name))
+    scene = copy.deepcopy(original)
+    baseline = helper.compile_effect(original["effects"][0], original["duration"])
+    if not baseline.flash or baseline.flash.trigger_remaining != 2:
+        raise ValueError("Collective Dread requires the two-pixel flash takeover")
+    dark = color("#030400")
+    scene["effects"][0]["completion_flash"]["final_color"] = "#030400"
+    effect = helper.compile_effect(scene["effects"][0], scene["duration"])
+    if (effect.arrivals != baseline.arrivals or effect.locations != baseline.locations
+            or effect.trail_colors != baseline.trail_colors
+            or effect.flash_start != baseline.flash_start or effect.end != baseline.end
+            or effect.flash.color != baseline.flash.color or effect.count != 276):
+        raise ValueError("Collective Dread changed the original propagation")
+    for track in scene["tracks"].values():
+        if not math.isclose(track[-1][0], effect.end, abs_tol=1e-7):
+            raise ValueError("Unexpected group settlement time")
+        track[-1][1] = list(dark)
+    for target in scene["targets"].values():
+        track = target["track"]
+        if not math.isclose(track[-1][0], effect.end, abs_tol=1e-7):
+            raise ValueError("Unexpected RGB settlement time")
+        track[-1][1] = list(dark)
+    initial = {g:engine.keyframe_color(f,0) for g,f in scene["tracks"].items()}
+    overrides = engine.target_tracks(scene["targets"], scene["duration"])
+    expected = set(effect.active_locations)
+    bars = {engine.ADDRESSES.locations[k]
+            for n in ("motherboard01.rgb","motherboard02.rgb")
+            for k in engine.ADDRESSES.resolve(n).keys}
+    def frame(t):
+        bg = {g:engine.keyframe_color(f,t) for g,f in scene["tracks"].items()}
+        result = engine.procedural_frames([effect],t,bg,{},initial=initial)
+        patches = engine.address_patches(overrides,t)
+        frames = {g:list(result.get(g,[rgb]*sum(engine.PIXEL_LAYOUTS[g])))
+                  for g,rgb in bg.items()}
+        for group, patch in patches.items():
+            for i, rgb in patch.items():
+                frames[group][i] = rgb
+        return {(g,i):rgb for g,frame in frames.items() for i,rgb in enumerate(frame)}
+    # Even already-settled Melt pixels retain their original green before the
+    # flash. The darker color becomes the destination during the flash fall.
+    fps = engine.CONFIG["fps"]
+    for tick in range(math.ceil(effect.flash_start * fps)):
+        t = tick / fps
+        if list(effect.render(t)) != list(baseline.render(t)):
+            raise ValueError("Collective Dread altered pre-flash Melt rendering")
+    for t in (effect.flash_start, effect.flash_start+effect.flash.rise/2):
+        if list(effect.render(t)) != list(baseline.render(t)):
+            raise ValueError("Collective Dread altered the pulse rise")
+    peak = frame(effect.flash_start+effect.flash.rise+effect.flash.hold/2)
+    if any(peak[k] != baseline.flash.color for k in expected | bars):
+        raise ValueError("Collective Dread flash peak changed")
+    if any(rgb != dark for t in (effect.end,scene["duration"]) for rgb in frame(t).values()):
+        raise ValueError("Collective Dread did not settle every LED to #030400")
+    if test_color(dark) != dark:
+        raise ValueError("Brightness limiter altered the final color")
+    name = takeover_name + "-collective-dread"
+    scene["title"] += " — Collective Dread"
+    scene["final_profile"] = name
+    write(engine.named_path("sequences", name), scene)
+    write(engine.named_path("profiles", name), {g:list(dark) for g in scene["tracks"]})
+    engine.validate()
+    print("Collective Dread: unchanged flash and route; final color #030400")
+    return name
+
+
 def play(root, engine, changes, name=NAME, diagnostics=True):
     from openrgb import OpenRGBClient
     from openrgb.utils import RGBColor
@@ -601,6 +669,7 @@ def main():
     parser.add_argument("--propagation-seconds", type=float, default=8.0)
     parser.add_argument("--skip-diagnostics", action="store_true")
     parser.add_argument("--chunked", action="store_true")
+    parser.add_argument("--collective-dread", action="store_true", help="Dark olive #030400 after the takeover flash")
     parser.add_argument("--flash-takeover", action="store_true", help="Start final flash at third-to-last pixel arrival")
     parser.add_argument("--immediate-flash", action="store_true", help="Finish final visible pixel 100ms before flash")
     parser.add_argument("--effects-file", type=Path, help="Verified experimental renderer for private stage only")
@@ -635,6 +704,10 @@ def main():
         if not (args.chunked and args.organic and args.include_rgb_fans and args.immediate_flash):
             raise ValueError("Flash takeover requires the latest chunked RGB-fan immediate-flash variant")
         name=flash_takeover(root,engine,helper,name)
+    if args.collective_dread:
+        if not args.flash_takeover:
+            raise ValueError("Collective Dread requires --flash-takeover")
+        name=collective_dread(root,engine,helper,name)
     if args.play:
         play(root,engine,changes,name,not args.skip_diagnostics)
     else:
