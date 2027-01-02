@@ -200,11 +200,11 @@ def prepare(root, engine, helper):
     return changes
 
 
-def retime(root, engine, helper, seconds):
+def retime(root, engine, helper, seconds, include_rgb_fans=False):
     """Make a separate slower scene, preserving the pulse and energy palette."""
     import copy
     from src.effects import color
-    if seconds == 8:
+    if seconds == 8 and not include_rgb_fans:
         return NAME
     if not math.isfinite(seconds) or seconds < 8:
         raise ValueError("Propagation duration must be at least eight seconds")
@@ -224,6 +224,28 @@ def retime(root, engine, helper, seconds):
         if "track" in target:
             for frame in target["track"]:
                 frame[0] = timestamp(frame[0])
+    fan_tracks = {}
+    if include_rgb_fans:
+        palette = helper.COLLECTIVE_SPECTRUM
+        for n, fraction in (("motherboard01.rgb", .70), ("motherboard02.rgb", .74)):
+            # These are conventional RGB outputs, not individually addressable.
+            # Physical fan versus bar wiring is not inferred.
+            target = scene["targets"][n]
+            beginning = seconds * fraction
+            early = [
+                [0, "#000000"],
+                [round(beginning, 9), "#000000"],
+                [round(beginning + .10, 9), palette["leading"]],
+                [round(beginning + .25, 9), palette["leading"]],
+                [round(beginning + .40, 9), palette["intermediate"]],
+                [round(beginning + .75, 9), palette["residual"]],
+                [round(beginning + 1.20, 9), palette["settled"]],
+                [seconds, palette["settled"]],
+            ]
+            if early[-2][0] >= seconds:
+                raise ValueError("RGB fan trail must complete before the flash")
+            target["track"] = early + [f for f in target["track"] if f[0] > seconds]
+            fan_tracks[n] = early
     old_timeline = helper.CORE_TIMELINE
     helper.CORE_TIMELINE = {
         name: (start * scale, end * scale if end is not None else None)
@@ -240,7 +262,11 @@ def retime(root, engine, helper, seconds):
             compiled.flash != baseline.flash or compiled.trail_colors != baseline.trail_colors):
         raise ValueError("Retiming altered the Melt coverage, flash or palette")
     name = NAME + "-" + format(seconds, "g").replace(".", "p") + "s"
+    if include_rgb_fans:
+        name += "-rgb-fans"
     scene["title"] += f" — {seconds:g}s propagation"
+    if include_rgb_fans:
+        scene["title"] += " — RGB fan takeover"
     scene["final_profile"] = name
     bars = {engine.ADDRESSES.locations[k]
             for n in ("motherboard01.rgb", "motherboard02.rgb")
@@ -263,7 +289,7 @@ def retime(root, engine, helper, seconds):
     fps = engine.CONFIG["fps"]
     for t in [tick/fps for tick in range(math.floor(seconds*fps)+1)] + [seconds]:
         rendered = frame(t)
-        if any(rendered[k] != (0,0,0) for k in bars):
+        if not include_rgb_fans and any(rendered[k] != (0,0,0) for k in bars):
             raise ValueError("Statement bars illuminated before flash")
         if any(rendered[k] != settled_rgb for k in settled):
             raise ValueError("Settled pixel reactivated")
@@ -271,6 +297,15 @@ def retime(root, engine, helper, seconds):
                        if a <= t and rendered[k] == settled_rgb)
     if settled != expected:
         raise ValueError("Incomplete Melt at the flash deadline")
+    for n, track in fan_tracks.items():
+        keys = {engine.ADDRESSES.locations[k] for k in engine.ADDRESSES.resolve(n).keys}
+        for t, rgb in track:
+            sampled = frame(t)
+            if any(sampled[k] != color(rgb) for k in keys):
+                raise ValueError(f"RGB fan takeover missed keyframe: {n} at {t}")
+        if track[-2][0] >= min(timings[n][2] for n in timings
+                               if n.startswith("dimm") or n == "wraith-ring.argb"):
+            raise ValueError("RGB fan takeover must settle before CPU and memory")
     for t in (seconds+.1, seconds+.2):
         rendered = frame(t)
         if any(rendered[k] != compiled.flash.color for k in expected | bars):
@@ -407,6 +442,8 @@ def main():
     parser.add_argument("--helper",type=Path,required=True,help="Pinned prepare_rapid_assimilation.py from GitHub")
     parser.add_argument("--propagation-seconds", type=float, default=8.0)
     parser.add_argument("--skip-diagnostics", action="store_true")
+    parser.add_argument("--include-rgb-fans", action="store_true",
+                        help="Bring both conventional motherboard RGB outputs into the takeover")
     args=parser.parse_args()
     runtime=args.runtime.resolve()
     if (runtime/"release-commit.txt").read_text().strip()!=RELEASE:
@@ -426,7 +463,7 @@ def main():
     from src import engine
     from examples.keystone.staging import prepare_rapid_assimilation as helper
     changes=prepare(root,engine,helper)
-    name=retime(root,engine,helper,args.propagation_seconds)
+    name=retime(root,engine,helper,args.propagation_seconds,args.include_rgb_fans)
     if args.play:
         play(root,engine,changes,name,not args.skip_diagnostics)
     else:
