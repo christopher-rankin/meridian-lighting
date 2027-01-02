@@ -200,14 +200,16 @@ def prepare(root, engine, helper):
     return changes
 
 
-def retime(root, engine, helper, seconds, include_rgb_fans=False):
+def retime(root, engine, helper, seconds, include_rgb_fans=False, organic=False):
     """Make a separate slower scene, preserving the pulse and energy palette."""
     import copy
     from src.effects import color
-    if seconds == 8 and not include_rgb_fans:
+    if seconds == 8 and not include_rgb_fans and not organic:
         return NAME
     if not math.isfinite(seconds) or seconds < 8:
         raise ValueError("Propagation duration must be at least eight seconds")
+    if organic and seconds < 14:
+        raise ValueError("Organic expansion needs at least 14 seconds of propagation")
     original = engine.read_json(engine.named_path("sequences", NAME))
     scene = copy.deepcopy(original)
     effect = scene["effects"][0]
@@ -251,6 +253,32 @@ def retime(root, engine, helper, seconds, include_rgb_fans=False):
         name: (start * scale, end * scale if end is not None else None)
         for name, (start, end) in old_timeline.items()
     }
+    if organic:
+        # Give the two expanded channels their own long travel windows, with
+        # early pixel-based handoffs to keep the peripheral route overlapping.
+        peripheral = {
+            "aura00.argb": (2.7, 10.0),
+            "aura01.argb": (3.35, 7.7),
+            "aura02.argb": (4.1, 8.6),
+            "aura03.argb": (4.9, 9.5),
+            "aura04.argb": (5.6, 10.9),
+            "motherboard.argb.01": (6.3, 11.9),
+        }
+        helper.CORE_TIMELINE.update({
+            n: (start * seconds / 14, end * seconds / 14)
+            for n,(start,end) in peripheral.items()
+        })
+        origins = {"aura00.argb": 12, "motherboard.argb.01": 43}
+        by_id = {engine.ADDRESSES.resolve(n).device: origin for n,origin in origins.items()}
+        for item in effect["devices"]:
+            address = engine.ADDRESSES.resolve(item["address"])
+            if address.device in by_id:
+                item.pop("start_pixels", None)
+                item["start_pixel"] = by_id[address.device]
+                item["randomness"] = .95
+                item["closed_loop"] = False
+            elif len(address.keys) > 1:
+                item["randomness"] = max(.65, item.get("randomness", effect.get("randomness", 0)))
     try:
         helper.tune_routed_core(effect, baseline)
         compiled = helper.compile_effect(effect, scene["duration"])
@@ -262,6 +290,17 @@ def retime(root, engine, helper, seconds, include_rgb_fans=False):
             compiled.flash != baseline.flash or compiled.trail_colors != baseline.trail_colors):
         raise ValueError("Retiming altered the Melt coverage, flash or palette")
     name = NAME + "-" + format(seconds, "g").replace(".", "p") + "s"
+    if organic:
+        for n in EXPANDED:
+            address = engine.ADDRESSES.resolve(n)
+            times = sorted(compiled.arrivals[compiled.locations.index(engine.ADDRESSES.locations[k])]
+                           for k in address.keys)
+            intervals = [b-a for a,b in zip(times,times[1:])]
+            if min(intervals) < 1/engine.CONFIG["fps"] - 1e-7 or max(intervals) < 1.2*min(intervals):
+                raise ValueError(f"Organic spread on {n} is not visibly separated and irregular")
+            print(f"{n}: {times[-1]-times[0]:.2f}s propagation, "
+                  f"individual intervals {min(intervals):.3f}–{max(intervals):.3f}s")
+        name += "-organic"
     if include_rgb_fans:
         name += "-rgb-fans"
     scene["title"] += f" — {seconds:g}s propagation"
@@ -442,6 +481,7 @@ def main():
     parser.add_argument("--helper",type=Path,required=True,help="Pinned prepare_rapid_assimilation.py from GitHub")
     parser.add_argument("--propagation-seconds", type=float, default=8.0)
     parser.add_argument("--skip-diagnostics", action="store_true")
+    parser.add_argument("--organic", action="store_true", help="Longer, irregular contiguous spread on expanded strips")
     parser.add_argument("--include-rgb-fans", action="store_true",
                         help="Bring both conventional motherboard RGB outputs into the takeover")
     args=parser.parse_args()
@@ -463,7 +503,7 @@ def main():
     from src import engine
     from examples.keystone.staging import prepare_rapid_assimilation as helper
     changes=prepare(root,engine,helper)
-    name=retime(root,engine,helper,args.propagation_seconds,args.include_rgb_fans)
+    name=retime(root,engine,helper,args.propagation_seconds,args.include_rgb_fans,args.organic)
     if args.play:
         play(root,engine,changes,name,not args.skip_diagnostics)
     else:
