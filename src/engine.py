@@ -21,7 +21,7 @@ from pathlib import Path
 from time import monotonic, sleep
 
 from openrgb import OpenRGBClient
-from openrgb.utils import ModeColors, RGBColor
+from openrgb.utils import ModeColors, RGBColor, ZoneType
 
 if __package__:
     from .addressing import AddressBook
@@ -248,6 +248,13 @@ def validate_engine_config(config):
     if not finite_number(fps) or fps <= 0:
         raise ValueError("FPS must be finite and positive")
     mapped = mapping(config)
+    cap = config.get("max_output_component", 255)
+    if type(cap) is not int or not 8 <= cap <= 255:
+        raise ValueError("max_output_component must be an integer 8–255")
+    managed = config.get("resize_on_start", {})
+    if not isinstance(managed, dict) or (managed and cap > 38):
+        raise ValueError("Managed resize requires a capped output (38 or below)")
+    resize_targets(config, mapped[0], mapped[3])
     schedule = config.get("schedule")
     if not isinstance(schedule, dict):
         raise ValueError("Missing schedule")
@@ -273,6 +280,103 @@ def validate_engine_config(config):
                     raise ValueError(f"Invalid scheduled profile: {category}/{slot}")
 
     return mapped
+
+
+def resize_targets(config, controllers, book):
+    """Resolve opt-in whole ARGB zones and their allowed original sizes."""
+    result = {}
+    for name, prior in config.get("resize_on_start", {}).items():
+        a = book.resolve(name)
+        definition = book.definitions[a.device]
+        m = definition.get("mapping", {})
+        if (not a.enabled or a.pixel is not None or definition["type"] != "argb"
+                or "leds" in m or type(prior) is not int or prior <= 0):
+            raise ValueError(f"Invalid managed resize endpoint: {name}")
+        alias, index = m["controller"], m["sdk_zone"]
+        target = controllers[alias]["zone_lengths"][index]
+        if prior >= target or (alias,index) in result:
+            raise ValueError(f"Invalid/duplicate resize size: {name}")
+        result[alias,index] = (prior,target)
+    return result
+
+
+def reconcile_managed_sizes(client, restore=False, check_only=False):
+    """Check every mapped controller before changing any opted-in zone."""
+    managed = resize_targets(CONFIG, CONTROLLERS, ADDRESSES)
+    if not managed:
+        return
+    selected, ids, plan = {}, set(), []
+    for alias, definition in CONTROLLERS.items():
+        selector = definition["selector"]
+        matches = [d for d in client.devices if d.name == selector["name"]
+                   and ("serial" not in selector or d.metadata.serial == selector["serial"])
+                   and ("address" not in selector or d.metadata.location.endswith("address " + selector["address"]))]
+        if len(matches) != 1 or matches[0].device_id in ids:
+            raise RuntimeError(f"Unexpected hardware match: {alias}")
+        device = matches[0]
+        ids.add(device.device_id)
+        selected[alias] = device
+        expected = definition.get("zone_lengths")
+        if expected is None:
+            continue
+        if len(device.zones) != len(expected) or sum(len(z.leds) for z in device.zones) != len(device.leds):
+            raise RuntimeError(f"Unexpected SDK layout: {alias}")
+        if "zone_names" in definition and [z.name for z in device.zones] != definition["zone_names"]:
+            raise RuntimeError(f"Unexpected SDK zone names: {alias}")
+        for index, wanted in enumerate(expected):
+            zone = device.zones[index]
+            actual = len(zone.leds)
+            if (alias,index) not in managed:
+                if actual != wanted:
+                    raise RuntimeError(f"Unexpected unmanaged zone length: {alias}/{index}")
+                continue
+            prior, target = managed[alias,index]
+            meta = device.data.zones[index]
+            if (zone.type not in (ZoneType.LINEAR, ZoneType.LINEAR_LOOP)
+                    or not meta.leds_min <= prior < target <= meta.leds_max
+                    or actual not in (prior,target)):
+                raise RuntimeError(f"SDK bounds/layout reject managed resize: {alias}/{index}")
+            if device.modes[device.active_mode].name.lower() != "direct":
+                raise RuntimeError(f"Managed resize requires Direct mode: {alias}/{index}")
+            log(f"Managed zone {alias}/{index}: SDK {meta.leds_min}–{meta.leds_max}, current {actual}, desired {prior if restore else target}")
+            wanted = prior if restore else target
+            if actual != wanted:
+                plan.append((device,index,actual,wanted))
+    if check_only:
+        return
+    attempted = []
+    try:
+        for device,index,actual,wanted in plan:
+            attempted.append((device,index,actual))
+            device.zones[index].set_color(RGBColor(0,0,0),fast=True)
+            sleep(.2)
+            device.zones[index].resize(wanted)
+            device.update()
+            if len(device.zones[index].leds) != wanted:
+                raise RuntimeError("SDK resize read-back mismatch")
+            device.zones[index].set_color(RGBColor(0,0,0),fast=True)
+    except BaseException:
+        for device,index,prior in reversed(attempted):
+            try:
+                device.update()
+                device.zones[index].set_color(RGBColor(0,0,0),fast=True)
+                device.zones[index].resize(prior)
+                device.update()
+                if len(device.zones[index].leds) != prior:
+                    raise RuntimeError("Resize rollback read-back mismatch")
+            except Exception as exc:
+                log(f"Managed resize rollback failed: {exc}")
+        raise
+
+
+def output_color(rgb):
+    """Same hue-preserving ceiling as Keystone's accepted staging renderer."""
+    cap = CONFIG.get("max_output_component",255)
+    peak = max(rgb)
+    if cap == 255 or peak <= 8:
+        return tuple(rgb)
+    ceiling = 8 + (peak-8)*(cap-8)/(255-8)
+    return tuple(round(v*ceiling/peak) for v in rgb)
 
 
 def configure(path=None):
@@ -713,7 +817,7 @@ class LightTarget:
         self.count = len(endpoint.leds) if leds is None else len(leds)
 
     def solid(self, color):
-        rgb = RGBColor(*color)
+        rgb = RGBColor(*output_color(color))
         if self.leds is None:
             self.endpoint.set_color(rgb, fast=True)
         else:
@@ -724,10 +828,10 @@ class LightTarget:
         if len(colors) != self.count:
             raise ValueError("Pixel frame does not match mapped LED count")
         if self.leds is None:
-            self.endpoint.set_colors([RGBColor(*color) for color in colors], fast=True)
+            self.endpoint.set_colors([RGBColor(*output_color(color)) for color in colors], fast=True)
         else:
             for led, color in zip(self.leds, colors):
-                led.set_color(RGBColor(*color), fast=True)
+                led.set_color(RGBColor(*output_color(color)), fast=True)
 
 
 class LightingEngine:
@@ -743,6 +847,7 @@ class LightingEngine:
 
         try:
             self.connect()
+            reconcile_managed_sizes(self.client)
             self.discover(report=False)
 
             for device in self.controllers.values():

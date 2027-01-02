@@ -77,6 +77,8 @@ class CompletionFlash:
     transition: str
     repetitions: int
     timing: str
+    trigger_remaining: int = 0
+    final_color: tuple | None = None
 
     @property
     def cycle(self):
@@ -108,21 +110,26 @@ class CompletionFlash:
 def parse_flash(raw):
     if not isinstance(raw, dict) or set(raw) - {
             "enabled", "color", "rise", "hold", "fall", "transition",
-            "repetitions", "timing"}:
+            "repetitions", "timing", "trigger_remaining", "final_color"}:
         raise ValueError("Invalid Melt completion_flash fields")
     enabled = raw.get("enabled", False)
     repetitions = raw.get("repetitions", 1)
     transition = raw.get("transition", "smooth")
     timing = raw.get("timing", "within_duration")
+    remaining = raw.get("trigger_remaining", 0)
     if (type(enabled) is not bool or type(repetitions) is not int or repetitions <= 0
             or transition not in ("linear", "smooth", "exponential", "immediate")
-            or timing not in ("within_duration", "extend_duration")):
+            or timing not in ("within_duration", "extend_duration")
+            or type(remaining) is not int or remaining < 0
+            or (remaining and (not enabled or repetitions != 1 or timing != "extend_duration"))
+            or ("final_color" in raw and not remaining)):
         raise ValueError("Invalid Melt completion_flash settings")
     flash = CompletionFlash(enabled, color(raw["color"]) if "color" in raw else None,
                             number(raw.get("rise", 0.1), "flash rise", positive=True),
                             number(raw.get("hold", 0.1), "flash hold", 0),
                             number(raw.get("fall", 0.3), "flash fall", positive=True),
-                            transition, repetitions, timing)
+                            transition, repetitions, timing, remaining,
+                            color(raw["final_color"]) if "final_color" in raw else None)
     try:
         valid = math.isfinite(flash.cycle * repetitions)
     except OverflowError:
@@ -292,6 +299,31 @@ def distances(count, entry, closed, rng, randomness):
     return best
 
 
+def chunk_distances(count, size, origin, rng, randomness):
+    """Seeded local fronts, visiting nonadjacent contiguous chunks in turn."""
+    chunks = [list(range(i, min(i + size, count))) for i in range(0, count, size)]
+    pending = list(range(len(chunks)))
+    current = origin // size
+    times = [math.inf] * count
+    origins = []
+    offset = 0.0
+    while pending:
+        pending.remove(current)
+        pixels = chunks[current]
+        start = origin if not origins else rng.choice(pixels)
+        origins.append(start)
+        local = distances(len(pixels), start - pixels[0], False, rng, randomness)
+        for i, arrival in zip(pixels, local):
+            times[i] = offset + arrival
+        # A short variable gap between local takeovers, never a whole-strip
+        # simultaneous change. The ordinary scheduler still owns the deadline.
+        offset += max(local) + rng.uniform(3.0, 5.0)
+        if pending:
+            choices = [i for i in pending if abs(i-current) > 1] or pending
+            current = rng.choice(choices)
+    return times, origins
+
+
 def stagger_arrivals(arrivals, spread, fps, randomness, priority=None):
     """Serialize the growing front without changing its total travel time.
 
@@ -351,7 +383,7 @@ def device_settings(raw):
     unknown = set(result) - {"address", "start_pixel", "start_pixels", "closed_loop",
                              "delay", "speed", "randomness", "variation", "seed",
                              "color", "edge_color", "settle", "intensity", "trail",
-                             "spread", "spread_to", "handoff", "root"}
+                             "spread", "spread_to", "handoff", "root", "chunk_size"}
     if unknown:
         raise ValueError(f"Unknown Melt device fields: {', '.join(sorted(unknown))}")
     return result
@@ -437,6 +469,16 @@ class ProceduralEffect:
                 self.energy_trails = [self.default_trail] * self.count
                 self.flash_colors = [self.edge_color] * self.count
             self._bind_trail_clocks(devices)
+            self.flash_start = self.start + self.duration
+            if self.flash and self.flash.trigger_remaining:
+                if not self.hold or not self.isolate:
+                    raise ValueError("Early completion flash requires a holding, isolated Melt")
+                arrivals = sorted(a for a in self.arrivals if math.isfinite(a))
+                remaining = self.flash.trigger_remaining
+                if remaining >= len(arrivals) or arrivals[-remaining-1] >= arrivals[-remaining]:
+                    raise ValueError("Early completion flash must leave exactly the requested pending pixels")
+                self.flash_start = self.start + arrivals[-remaining-1]
+                self.end = self.flash_start + self.flash.duration
         self.active_locations = (tuple(location for location, arrival in zip(self.locations, self.arrivals)
                                        if math.isfinite(arrival))
                                  if self.kind == "melt" else tuple(self.locations))
@@ -592,7 +634,13 @@ class ProceduralEffect:
                     edge = color(item["edge_color"]) if "edge_color" in item else energy.first
                     trail = color(item["color"]) if "color" in item else energy.last
                     energy = energy.with_colors(edge, trail)
-            times = distances(n, entries, closed, rng, randomness)
+            if "chunk_size" in item:
+                size = item["chunk_size"]
+                if type(size) is not int or not 2 <= size < n or len(entries) != 1 or closed:
+                    raise ValueError("Melt chunk_size requires a single origin, open strip and 2 <= size < pixel count")
+                times, entries = chunk_distances(n, size, entries[0], rng, randomness)
+            else:
+                times = distances(n, entries, closed, rng, randomness)
             priority = [entries.index(i) if i in entries else len(entries) + i for i in range(n)]
             # First arrival wins: multi-source shortest paths never re-enter a pixel.
             order = sorted(range(n), key=lambda i: (times[i], priority[i]))
@@ -784,6 +832,19 @@ class ProceduralEffect:
                 raise ValueError("Melt route travel intervals exceed numeric precision")
         self.arrivals = [time for device in arrivals for time in device]
 
+    def _melt_at(self, index, local):
+        """Sample propagation only; a pending pixel has no overlay."""
+        age = local - self.arrivals[index]
+        if age < 0:
+            return None
+        trail = self.energy_trails[index]
+        if trail:
+            clock = self.trail_clocks[index]
+            progress = max(0, clock.progress(local)-self.trail_ranks[index]) if clock else age
+            return trail.sample(progress, self.edge_colors[index])
+        return mix(self.edge_colors[index], self.trail_colors[index],
+                   smooth(age / self.settle_times[index]))
+
     def render(self, elapsed):
         """Yield samples in configured order; omitted pixels leave lower layers intact."""
         local = elapsed - self.start
@@ -801,22 +862,30 @@ class ProceduralEffect:
                 if not math.isfinite(self.arrivals[index]):
                     continue
                 age = local - self.arrivals[index]
-                if elapsed >= self.start + self.duration or finished:
-                    rgb = self.trail_colors[index]
-                    if self.flash and self.flash.enabled and not finished:
-                        rgb = mix(rgb, self.flash.color or self.flash_colors[index],
-                                  self.flash.amount(elapsed - (self.start + self.duration)))
+                if finished:
+                    rgb = (self.flash.final_color if self.flash and self.flash.final_color is not None
+                           else self.trail_colors[index])
+                elif elapsed >= self.flash_start:
+                    rgb = (self.flash.final_color if self.flash and self.flash.final_color is not None
+                           else self.trail_colors[index])
+                    if self.flash and self.flash.enabled:
+                        phase = elapsed - self.flash_start
+                        pulse = self.flash.amount(phase)
+                        peak = self.flash.color or self.flash_colors[index]
+                        if self.flash.trigger_remaining and phase < self.flash.rise:
+                            before = self._melt_at(index, self.flash_start - self.start)
+                            if before is None:
+                                # Pending pixels rise from their isolated base;
+                                # they never run a separate propagation trail.
+                                rgb, amount = peak, pulse
+                            else:
+                                rgb = mix(before, peak, pulse)
+                        else:
+                            rgb = mix(rgb, peak, pulse)
                 elif age < 0:
                     continue
-                elif self.energy_trails[index]:
-                    trail = self.energy_trails[index]
-                    clock = self.trail_clocks[index]
-                    progress = (max(0, clock.progress(local)-self.trail_ranks[index])
-                                if clock else age)
-                    rgb = trail.sample(progress, self.edge_colors[index])
                 else:
-                    rgb = mix(self.edge_colors[index], self.trail_colors[index],
-                              smooth(age / self.settle_times[index]))
+                    rgb = self._melt_at(index, local)
             elif kind in ("center-out", "ends-in", "propagation"):
                 # Quantized distances give both central pixels the same start on
                 # even-length strips. Edge pixels start together for ends-in.
