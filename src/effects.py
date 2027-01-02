@@ -78,6 +78,7 @@ class CompletionFlash:
     repetitions: int
     timing: str
     trigger_remaining: int = 0
+    final_color: tuple | None = None
 
     @property
     def cycle(self):
@@ -109,7 +110,7 @@ class CompletionFlash:
 def parse_flash(raw):
     if not isinstance(raw, dict) or set(raw) - {
             "enabled", "color", "rise", "hold", "fall", "transition",
-            "repetitions", "timing", "trigger_remaining"}:
+            "repetitions", "timing", "trigger_remaining", "final_color"}:
         raise ValueError("Invalid Melt completion_flash fields")
     enabled = raw.get("enabled", False)
     repetitions = raw.get("repetitions", 1)
@@ -120,13 +121,15 @@ def parse_flash(raw):
             or transition not in ("linear", "smooth", "exponential", "immediate")
             or timing not in ("within_duration", "extend_duration")
             or type(remaining) is not int or remaining < 0
-            or (remaining and (not enabled or repetitions != 1 or timing != "extend_duration"))):
+            or (remaining and (not enabled or repetitions != 1 or timing != "extend_duration"))
+            or ("final_color" in raw and not remaining)):
         raise ValueError("Invalid Melt completion_flash settings")
     flash = CompletionFlash(enabled, color(raw["color"]) if "color" in raw else None,
                             number(raw.get("rise", 0.1), "flash rise", positive=True),
                             number(raw.get("hold", 0.1), "flash hold", 0),
                             number(raw.get("fall", 0.3), "flash fall", positive=True),
-                            transition, repetitions, timing, remaining)
+                            transition, repetitions, timing, remaining,
+                            color(raw["final_color"]) if "final_color" in raw else None)
     try:
         valid = math.isfinite(flash.cycle * repetitions)
     except OverflowError:
@@ -860,9 +863,11 @@ class ProceduralEffect:
                     continue
                 age = local - self.arrivals[index]
                 if finished:
-                    rgb = self.trail_colors[index]
+                    rgb = (self.flash.final_color if self.flash and self.flash.final_color is not None
+                           else self.trail_colors[index])
                 elif elapsed >= self.flash_start:
-                    rgb = self.trail_colors[index]
+                    rgb = (self.flash.final_color if self.flash and self.flash.final_color is not None
+                           else self.trail_colors[index])
                     if self.flash and self.flash.enabled:
                         phase = elapsed - self.flash_start
                         pulse = self.flash.amount(phase)
