@@ -96,6 +96,17 @@ class ExpandedSpectrumTests(unittest.TestCase):
         short_effect = helper.compile_effect(short["effects"][0],9.5)
         self.assertEqual(short_effect.count,276)
         self.assertFalse(short_effect.frame_spacing_limited)
+        with contextlib.redirect_stdout(io.StringIO()):
+            instant_name = expanded.retime(root,engine,helper,9.0,True,True,True,True)
+        instant = engine.load_sequence(instant_name)
+        instant_effect = helper.compile_effect(instant["effects"][0],9.5)
+        self.assertAlmostEqual(max(instant_effect.arrivals),8.9,places=7)
+        self.assertEqual(instant["duration"],9.5)
+        self.assertEqual(instant_effect.flash,short_effect.flash)
+        self.assertEqual(instant_effect.count,276)
+        self.assertEqual(instant["targets"],short["targets"])
+        for n in expanded.EXPANDED:
+            self.assertEqual(helper.device_timings(instant_effect,n),helper.device_timings(short_effect,n))
         fan = engine.load_sequence(fan_name)
         before = engine.load_sequence(name)
         self.assertEqual(fan["effects"],before["effects"])
