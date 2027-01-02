@@ -200,13 +200,13 @@ def prepare(root, engine, helper):
     return changes
 
 
-def retime(root, engine, helper, seconds, include_rgb_fans=False, organic=False, chunked=False):
+def retime(root, engine, helper, seconds, include_rgb_fans=False, organic=False, chunked=False, immediate_flash=False):
     """Make a separate slower scene, preserving the pulse and energy palette."""
     import copy
     from src.effects import color
     if chunked and not organic:
         raise ValueError("Chunked staging requires organic routing")
-    if seconds == 8 and not include_rgb_fans and not organic:
+    if seconds == 8 and not include_rgb_fans and not organic and not immediate_flash:
         return NAME
     if not math.isfinite(seconds) or seconds < 8:
         raise ValueError("Propagation duration must be at least eight seconds")
@@ -283,8 +283,22 @@ def retime(root, engine, helper, seconds, include_rgb_fans=False, organic=False,
                     item["chunk_size"] = 6
             elif len(address.keys) > 1:
                 item["randomness"] = max(.65, item.get("randomness", effect.get("randomness", 0)))
+    # Keep all prior deadlines except move the final visible arrival closer
+    # to the flash. The flash still starts exactly at the propagation deadline.
+    tuning_baseline = baseline
+    if immediate_flash:
+        last = engine.ADDRESSES.resolve("dimm04.argb")
+        tuning_baseline = copy.copy(baseline)
+        tuning_baseline.settle_times = list(baseline.settle_times)
+        for key in last.keys:
+            idx = baseline.locations.index(engine.ADDRESSES.locations[key])
+            tuning_baseline.settle_times[idx] = .10
+        item = next(d for d in effect["devices"]
+                    if engine.ADDRESSES.resolve(d["address"]).device == last.device)
+        item.pop("settle_duration", None)
+        item["settle"] = .10
     try:
-        helper.tune_routed_core(effect, baseline)
+        helper.tune_routed_core(effect, tuning_baseline)
         compiled = helper.compile_effect(effect, scene["duration"])
         timings = helper.verify_routed_core(compiled)
     finally:
@@ -294,6 +308,12 @@ def retime(root, engine, helper, seconds, include_rgb_fans=False, organic=False,
             compiled.flash != baseline.flash or compiled.trail_colors != baseline.trail_colors):
         raise ValueError("Retiming altered the Melt coverage, flash or palette")
     name = NAME + "-" + format(seconds, "g").replace(".", "p") + "s"
+    if immediate_flash:
+        gap = seconds - max(compiled.arrivals)
+        if not math.isclose(gap, .10, abs_tol=1e-7):
+            raise ValueError(f"Last arrival must precede flash by 0.10s, got {gap}")
+        print(f"Last pixel at {seconds-gap:.3f}s; flash begins at {seconds:.3f}s")
+        name += "-instant-flash"
     if organic:
         for n in EXPANDED:
             address = engine.ADDRESSES.resolve(n)
@@ -500,6 +520,7 @@ def main():
     parser.add_argument("--propagation-seconds", type=float, default=8.0)
     parser.add_argument("--skip-diagnostics", action="store_true")
     parser.add_argument("--chunked", action="store_true")
+    parser.add_argument("--immediate-flash", action="store_true", help="Finish final visible pixel 100ms before flash")
     parser.add_argument("--effects-file", type=Path, help="Verified experimental renderer for private stage only")
     parser.add_argument("--organic", action="store_true", help="Longer, irregular contiguous spread on expanded strips")
     parser.add_argument("--include-rgb-fans", action="store_true",
@@ -527,7 +548,7 @@ def main():
     from src import engine
     from examples.keystone.staging import prepare_rapid_assimilation as helper
     changes=prepare(root,engine,helper)
-    name=retime(root,engine,helper,args.propagation_seconds,args.include_rgb_fans,args.organic,args.chunked)
+    name=retime(root,engine,helper,args.propagation_seconds,args.include_rgb_fans,args.organic,args.chunked,args.immediate_flash)
     if args.play:
         play(root,engine,changes,name,not args.skip_diagnostics)
     else:
