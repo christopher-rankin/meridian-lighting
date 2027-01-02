@@ -292,6 +292,31 @@ def distances(count, entry, closed, rng, randomness):
     return best
 
 
+def chunk_distances(count, size, origin, rng, randomness):
+    """Seeded local fronts, visiting nonadjacent contiguous chunks in turn."""
+    chunks = [list(range(i, min(i + size, count))) for i in range(0, count, size)]
+    pending = list(range(len(chunks)))
+    current = origin // size
+    times = [math.inf] * count
+    origins = []
+    offset = 0.0
+    while pending:
+        pending.remove(current)
+        pixels = chunks[current]
+        start = origin if not origins else rng.choice(pixels)
+        origins.append(start)
+        local = distances(len(pixels), start - pixels[0], False, rng, randomness)
+        for i, arrival in zip(pixels, local):
+            times[i] = offset + arrival
+        # A short variable gap between local takeovers, never a whole-strip
+        # simultaneous change. The ordinary scheduler still owns the deadline.
+        offset += max(local) + rng.uniform(3.0, 5.0)
+        if pending:
+            choices = [i for i in pending if abs(i-current) > 1] or pending
+            current = rng.choice(choices)
+    return times, origins
+
+
 def stagger_arrivals(arrivals, spread, fps, randomness, priority=None):
     """Serialize the growing front without changing its total travel time.
 
@@ -351,7 +376,7 @@ def device_settings(raw):
     unknown = set(result) - {"address", "start_pixel", "start_pixels", "closed_loop",
                              "delay", "speed", "randomness", "variation", "seed",
                              "color", "edge_color", "settle", "intensity", "trail",
-                             "spread", "spread_to", "handoff", "root"}
+                             "spread", "spread_to", "handoff", "root", "chunk_size"}
     if unknown:
         raise ValueError(f"Unknown Melt device fields: {', '.join(sorted(unknown))}")
     return result
@@ -592,7 +617,13 @@ class ProceduralEffect:
                     edge = color(item["edge_color"]) if "edge_color" in item else energy.first
                     trail = color(item["color"]) if "color" in item else energy.last
                     energy = energy.with_colors(edge, trail)
-            times = distances(n, entries, closed, rng, randomness)
+            if "chunk_size" in item:
+                size = item["chunk_size"]
+                if type(size) is not int or not 2 <= size < n or len(entries) != 1 or closed:
+                    raise ValueError("Melt chunk_size requires a single origin, open strip and 2 <= size < pixel count")
+                times, entries = chunk_distances(n, size, entries[0], rng, randomness)
+            else:
+                times = distances(n, entries, closed, rng, randomness)
             priority = [entries.index(i) if i in entries else len(entries) + i for i in range(n)]
             # First arrival wins: multi-source shortest paths never re-enter a pixel.
             order = sorted(range(n), key=lambda i: (times[i], priority[i]))
