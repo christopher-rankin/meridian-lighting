@@ -1395,6 +1395,7 @@ COMMANDS
 
   status             Display engine status
   list               List available sequences
+  play ls            List available sequences (also play --list)
   addresses          List configured device and pixel addresses (offline)
   play <sequence>    Execute a lighting sequence
   profile <name>     Apply a lighting profile
@@ -1424,6 +1425,7 @@ AVAILABLE PROFILES
 EXAMPLES
 
   meridian-lighting status
+  meridian-lighting play ls
   meridian-lighting play blue-horizon
   meridian-lighting play dark-horizon
   meridian-lighting profile day
@@ -1490,7 +1492,7 @@ def main():
             print(f"{name:45} {state:8} {address.device}")
         return 0
 
-    if command == "list":
+    if command == "list" or args in (["play", "ls"], ["play", "--list"]):
 
         for path in sorted(
             (ROOT / "sequences").glob("*.json")
