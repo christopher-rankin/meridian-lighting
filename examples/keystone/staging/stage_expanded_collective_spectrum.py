@@ -200,7 +200,94 @@ def prepare(root, engine, helper):
     return changes
 
 
-def play(root, engine, changes):
+def retime(root, engine, helper, seconds):
+    """Make a separate slower scene, preserving the pulse and energy palette."""
+    import copy
+    from src.effects import color
+    if seconds == 8:
+        return NAME
+    if not math.isfinite(seconds) or seconds < 8:
+        raise ValueError("Propagation duration must be at least eight seconds")
+    original = engine.read_json(engine.named_path("sequences", NAME))
+    scene = copy.deepcopy(original)
+    effect = scene["effects"][0]
+    baseline = helper.compile_effect(effect, original["duration"])
+    scale = seconds / 8
+    def timestamp(t):
+        return round(t * scale if t <= 8 else t + seconds - 8, 9)
+    effect["duration"] = seconds
+    scene["duration"] = seconds + .5
+    for track in scene["tracks"].values():
+        for frame in track:
+            frame[0] = timestamp(frame[0])
+    for target in scene.get("targets", {}).values():
+        if "track" in target:
+            for frame in target["track"]:
+                frame[0] = timestamp(frame[0])
+    old_timeline = helper.CORE_TIMELINE
+    helper.CORE_TIMELINE = {
+        name: (start * scale, end * scale if end is not None else None)
+        for name, (start, end) in old_timeline.items()
+    }
+    try:
+        helper.tune_routed_core(effect, baseline)
+        compiled = helper.compile_effect(effect, scene["duration"])
+        timings = helper.verify_routed_core(compiled)
+    finally:
+        helper.CORE_TIMELINE = old_timeline
+    if (compiled.duration != seconds or compiled.count != 276 or
+            set(compiled.active_locations) != set(baseline.active_locations) or
+            compiled.flash != baseline.flash or compiled.trail_colors != baseline.trail_colors):
+        raise ValueError("Retiming altered the Melt coverage, flash or palette")
+    name = NAME + "-" + format(seconds, "g").replace(".", "p") + "s"
+    scene["title"] += f" — {seconds:g}s propagation"
+    scene["final_profile"] = name
+    bars = {engine.ADDRESSES.locations[k]
+            for n in ("motherboard01.rgb", "motherboard02.rgb")
+            for k in engine.ADDRESSES.resolve(n).keys}
+    overrides = engine.target_tracks(scene.get("targets", {}), scene["duration"])
+    initial = {g:engine.keyframe_color(f,0) for g,f in scene["tracks"].items()}
+    expected = set(compiled.active_locations)
+    settled_rgb = color(helper.COLLECTIVE_SPECTRUM["settled"])
+    def frame(t):
+        bg = {g:engine.keyframe_color(f,t) for g,f in scene["tracks"].items()}
+        result = engine.procedural_frames([compiled],t,bg,{},initial=initial)
+        patches = engine.address_patches(overrides,t)
+        frames = {g:list(result.get(g,[c]*sum(engine.PIXEL_LAYOUTS[g])))
+                  for g,c in bg.items()}
+        for group, patch in patches.items():
+            for i, rgb in patch.items():
+                frames[group][i] = rgb
+        return {(g,i):rgb for g,frame in frames.items() for i,rgb in enumerate(frame)}
+    settled = set()
+    fps = engine.CONFIG["fps"]
+    for t in [tick/fps for tick in range(math.floor(seconds*fps)+1)] + [seconds]:
+        rendered = frame(t)
+        if any(rendered[k] != (0,0,0) for k in bars):
+            raise ValueError("Statement bars illuminated before flash")
+        if any(rendered[k] != settled_rgb for k in settled):
+            raise ValueError("Settled pixel reactivated")
+        settled.update(k for k,a in zip(compiled.locations,compiled.arrivals)
+                       if a <= t and rendered[k] == settled_rgb)
+    if settled != expected:
+        raise ValueError("Incomplete Melt at the flash deadline")
+    for t in (seconds+.1, seconds+.2):
+        rendered = frame(t)
+        if any(rendered[k] != compiled.flash.color for k in expected | bars):
+            raise ValueError("Retimed flash not synchronized")
+    if any(rgb != settled_rgb for rgb in frame(seconds+.5).values()):
+        raise ValueError("Retimed final frame differs from settled palette")
+    write(engine.named_path("sequences", name), scene)
+    write(engine.named_path("profiles", name),
+          engine.read_json(engine.named_path("profiles", NAME)))
+    engine.validate()
+    print(f"Validated retimed {compiled.count} pixels; {seconds:g} + 0.5 seconds")
+    for device,times in timings.items():
+        print(f"{device:24} {times[0]:7.3f} {times[1]:9.3f} {times[2]:9.3f}")
+    return name
+
+
+def play(root, engine, changes, name=NAME, diagnostics=True):
     from openrgb import OpenRGBClient
     from openrgb.utils import RGBColor
     original = root / "config/engine.original.json"
@@ -283,8 +370,9 @@ def play(root, engine, changes):
                     if any(d.modes[d.active_mode].name.lower() != "direct"
                            for d in instance.controllers.values()):
                         raise RuntimeError("Controller mode changed after resize")
-                    run_diagnostics(instance, engine)
-                    instance.play(NAME)
+                    if diagnostics:
+                        run_diagnostics(instance, engine)
+                    instance.play(name)
                     print("Holding the original settled green (#040800) for 10 seconds.", flush=True)
                     time.sleep(10)
                 finally:
@@ -317,6 +405,8 @@ def main():
     parser.add_argument("--runtime",type=Path,default=Path.home()/"Services/meridian-lighting")
     parser.add_argument("--play",action="store_true",help="After validation, temporarily stop service and play")
     parser.add_argument("--helper",type=Path,required=True,help="Pinned prepare_rapid_assimilation.py from GitHub")
+    parser.add_argument("--propagation-seconds", type=float, default=8.0)
+    parser.add_argument("--skip-diagnostics", action="store_true")
     args=parser.parse_args()
     runtime=args.runtime.resolve()
     if (runtime/"release-commit.txt").read_text().strip()!=RELEASE:
@@ -336,8 +426,9 @@ def main():
     from src import engine
     from examples.keystone.staging import prepare_rapid_assimilation as helper
     changes=prepare(root,engine,helper)
+    name=retime(root,engine,helper,args.propagation_seconds)
     if args.play:
-        play(root,engine,changes)
+        play(root,engine,changes,name,not args.skip_diagnostics)
     else:
         print("Offline preparation complete; no service or hardware changes.")
     print(f"Stage retained: {root}")
