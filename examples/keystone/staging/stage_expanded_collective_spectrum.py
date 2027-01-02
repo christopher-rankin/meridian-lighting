@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Prepare and optionally play a private, rollback-safe Keystone expansion."""
+import argparse
+import copy
+import math
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+BASE = "rapid-assimilation-collective-spectrum"
+NAME = BASE + "-expanded"
+RELEASE = "342d891a431c5624559b284193ce2735e8f128ca"
+EXPANDED = ("aura00.argb", "motherboard.argb.01")
+BRIGHTNESS = 0.15
+SERVICE = "meridian-lighting.service"
+
+
+def write(path, value):
+    with path.open("x", encoding="utf-8") as stream:
+        json.dump(value, stream, indent=2)
+        stream.write("\n")
+
+
+def prepare(root, engine, helper):
+    from src.effects import normalize_melt_config, color
+    engine.ROOT = root
+    original = root / "config/engine.original.json"
+    cfg_path = root / "config/engine.json"
+    # The staging copy is the only configuration that is edited.
+    shutil.copy2(cfg_path, original)
+    engine.configure(original)
+    old = engine.load_sequence(BASE)
+    scene = copy.deepcopy(old)
+    profile = engine.read_json(engine.named_path("profiles", old["final_profile"]))
+    baseline = helper.compile_effect(old["effects"][0], old["duration"])
+    old_times = helper.verify_routed_core(baseline)
+    if baseline.count != 216 or old["duration"] != 8.5:
+        raise ValueError("Expected accepted 216-pixel, 8.5-second Collective Spectrum")
+    if baseline.flash.color != color(helper.COLLECTIVE_SPECTRUM["flash"]):
+        raise ValueError("Unexpected accepted flash palette")
+    cfg = engine.read_json(original)
+    changes = []
+    for name in EXPANDED:
+        address = engine.ADDRESSES.resolve(name)
+        definition = cfg["devices"][address.device]
+        mapping = definition["mapping"]
+        controller, index = mapping["controller"], mapping["sdk_zone"]
+        pixels = definition["pixels"]
+        lengths = cfg["controllers"][controller]["zone_lengths"]
+        if (not address.enabled or address.pixel is not None or
+                definition["type"] != "argb" or len(address.keys) != 30 or
+                lengths[index] != 30 or pixels["count"] != 30 or
+                "leds" in mapping or "order" in pixels or pixels.get("reverse")):
+            raise ValueError(f"Unexpected/nonstandard mapping for {name}; review manually")
+        lengths[index] = pixels["count"] = 60
+        changes.append((controller, index, 30, 60))
+    # A private stage only: preserve selectors, zone definitions, aliases and schedule.
+    cfg_path.write_text(json.dumps(cfg, indent=2) + "\n")
+    engine.configure(cfg_path)
+    melt = scene["effects"][0]
+    # Use the accepted scene's palette/trail/seed, and compile a temporary
+    # expanded parallel plan to get the actual per-device settling budgets.
+    parallel = copy.deepcopy(normalize_melt_config(melt))
+    parallel["propagation"] = "parallel"
+    parallel.pop("completion_flash", None)
+    for device in parallel["devices"]:
+        for key in ("root", "spread", "spread_to", "handoff", "delay"):
+            device.pop(key, None)
+    expanded_plan = helper.compile_effect(parallel, 8)
+    helper.tune_routed_core(melt, expanded_plan)
+    scene["title"] = "Rapid Assimilation — Collective Spectrum Expanded"
+    scene["final_profile"] = NAME
+    write(engine.named_path("profiles", NAME), profile)
+    write(engine.named_path("sequences", NAME), scene)
+    new = engine.load_sequence(NAME)
+    effect = helper.compile_effect(new["effects"][0], new["duration"])
+    timings = helper.verify_routed_core(effect)
+    if any(not math.isclose(a, b, abs_tol=1e-7)
+           for name in timings for a, b in zip(timings[name], old_times[name])):
+        raise ValueError("Core/peripheral timings changed")
+    expected = {engine.ADDRESSES.locations[k]
+                for name in helper.CORE_TIMELINE
+                for k in engine.ADDRESSES.resolve(name).keys}
+    if effect.count != 276 or len(expected) != 276 or set(effect.active_locations) != expected:
+        raise ValueError("Expected 276 unique active Melt addresses")
+    if (effect.duration != 8 or new["duration"] != 8.5 or
+            not math.isclose(effect.flash.duration, .5) or
+            effect.flash.color != baseline.flash.color or
+            any(rgb != color(helper.COLLECTIVE_SPECTRUM["settled"]) for rgb in effect.trail_colors)):
+        raise ValueError("Unexpected duration or palette")
+    # Preserve all authored palette/profile/route fields except compiled timing.
+    for a, b in zip(old["effects"][0]["devices"], new["effects"][0]["devices"]):
+        if {k:v for k,v in a.items() if k not in ("speed","delay","handoff")} != {
+                k:v for k,v in b.items() if k not in ("speed","delay","handoff")}:
+            raise ValueError("Existing device choreography or palette changed")
+    if new["tracks"] != old["tracks"] or new.get("targets") != old.get("targets"):
+        raise ValueError("Original background/statement tracks changed")
+    # Compose actual outgoing frames with the existing engine. Verify collision
+    # monotonicity, synchronized flash, and terminal profile before hardware I/O.
+    bars = {engine.ADDRESSES.locations[k]
+            for name in ("motherboard01.rgb", "motherboard02.rgb")
+            for k in engine.ADDRESSES.resolve(name).keys}
+    overrides = engine.target_tracks(new.get("targets", {}), new["duration"])
+    initial = {g:engine.keyframe_color(f,0) for g,f in new["tracks"].items()}
+    settled_color = color(helper.COLLECTIVE_SPECTRUM["settled"])
+    flash_color = effect.flash.color
+    settled = set()
+    fps = engine.CONFIG["fps"]
+    def render(t):
+        bg = {g:engine.keyframe_color(f,t) for g,f in new["tracks"].items()}
+        result = engine.procedural_frames([effect],t,bg,{},initial=initial)
+        patches = engine.address_patches(overrides,t)
+        frames = {g:list(result.get(g,[c]*sum(engine.PIXEL_LAYOUTS[g])))
+                  for g,c in bg.items()}
+        for g, patch in patches.items():
+            for i,c in patch.items():
+                frames[g][i] = c
+        return {(g,i):c for g,frame in frames.items() for i,c in enumerate(frame)}
+    for tick in range(math.floor(8*fps)+1):
+        t = tick/fps
+        frame = render(t)
+        if any(frame[k] != (0,0,0) for k in bars):
+            raise ValueError("Statement bars illuminated early")
+        if any(frame[k] != settled_color for k in settled):
+            raise ValueError("Settled pixel reactivated")
+        settled.update(k for k,arrival in zip(effect.locations,effect.arrivals)
+                       if arrival <= t and frame[k] == settled_color)
+    if set(settled) != expected:
+        raise ValueError("Not all Melt pixels settled at eight seconds")
+    for t in (8.1, 8.2):
+        frame = render(t)
+        if any(frame[k] != flash_color for k in expected | bars):
+            raise ValueError("Statement flash not synchronized")
+    final = render(8.5)
+    if any(c != settled_color for c in final.values()):
+        raise ValueError("Final frame is not uniformly settled")
+    engine.validate()
+    print("\n=== EXPANDED COMPILED TIMING ===")
+    print(f"{'Device':24} {'Start':>7} {'Covered':>9} {'Settled':>9}")
+    for name, times in timings.items():
+        print(f"{name:24} {times[0]:7.3f} {times[1]:9.3f} {times[2]:9.3f}")
+    print(f"Validated {effect.count} unique pixels; 8.0 + 0.5 seconds")
+    if effect.frame_spacing_limited:
+        print("Some arrivals are closer than one frame; exact duration takes priority.")
+    return changes
+
+
+def play(root, engine, changes):
+    from openrgb import OpenRGBClient
+    from openrgb.utils import RGBColor
+    original = root / "config/engine.original.json"
+    staged = root / "config/engine.json"
+    engine.configure(original)
+    service_active = subprocess.run(["systemctl","is-active","--quiet",SERVICE]).returncode == 0
+    subprocess.run(["sudo","-v"], check=True)
+    subprocess.run(["sudo","systemctl","stop",SERVICE], check=True)
+    restoration_ok = False
+    sdk = engine.CONFIG["sdk"].copy()
+    selectors = copy.deepcopy(engine.CONTROLLERS)
+    def connect():
+        return OpenRGBClient(address=sdk["host"],port=sdk["port"],name="Meridian Expanded Staging")
+    def select(client, alias):
+        selector = selectors[alias]["selector"]
+        matches = [d for d in client.devices if d.name == selector["name"]
+                   and ("serial" not in selector or d.metadata.serial == selector["serial"])
+                   and ("address" not in selector or d.metadata.location.endswith("address "+selector["address"]))]
+        if len(matches) != 1:
+            raise RuntimeError(f"Unexpected controller match for {alias}")
+        return matches[0]
+    def discover():
+        client = connect()
+        try:
+            probe = engine.LightingEngine.__new__(engine.LightingEngine)
+            probe.client = client
+            probe.discover(report=False)
+            if any(d.modes[d.active_mode].name.lower() != "direct"
+                   for d in probe.controllers.values()):
+                raise RuntimeError("All mapped controllers must already be in Direct mode")
+        finally:
+            client.disconnect()
+    def resize(alias, index, expected, target, clear=False):
+        client = connect()
+        try:
+            zone = select(client,alias).zones[index]
+            actual = len(zone.leds)
+            if actual not in expected:
+                raise RuntimeError(f"{alias} zone {index}: unexpected size {actual}")
+            if actual != target:
+                if clear:
+                    zone.set_colors([RGBColor(0,0,0)]*actual,fast=True)
+                    time.sleep(1)
+                zone.resize(target)
+                time.sleep(1)
+        finally:
+            client.disconnect()
+        time.sleep(1)
+        client = connect()
+        try:
+            if len(select(client,alias).zones[index].leds) != target:
+                raise RuntimeError(f"{alias} zone {index} failed resize to {target}")
+        finally:
+            client.disconnect()
+    attempted = []
+    try:
+        with engine.exclusive_control():
+            try:
+                discover()  # validates original inventory before any writes
+                for alias,index,old,new in changes:
+                    attempted.append((alias,index,old,new))
+                    resize(alias,index,{old},new)
+                engine.configure(staged)
+                discover()  # checks full expanded SDK mapping, including LED IDs
+                # Preserve the exact authored palette and only scale outgoing RGB.
+                original_solid, original_pixels = engine.LightTarget.solid, engine.LightTarget.pixels
+                scale = lambda rgb: tuple(round(v*BRIGHTNESS) for v in rgb)
+                engine.LightTarget.solid = lambda self,rgb: original_solid(self,scale(rgb))
+                engine.LightTarget.pixels = lambda self,rgbs: original_pixels(self,[scale(c) for c in rgbs])
+                instance = None
+                try:
+                    # All mapped devices are already in Direct mode. Avoid
+                    # unnecessary mode writes/readbacks during this staging test.
+                    instance = engine.LightingEngine.__new__(engine.LightingEngine)
+                    instance.client = None
+                    instance.controllers, instance.devices, instance.targets = {}, {}, {}
+                    instance.last, instance.current, instance.profile = {}, {}, None
+                    instance.client = connect()
+                    instance.discover()
+                    if any(d.modes[d.active_mode].name.lower() != "direct"
+                           for d in instance.controllers.values()):
+                        raise RuntimeError("Controller mode changed after resize")
+                    instance.play(NAME)
+                    print("Holding the scaled settled color for 5 seconds.")
+                    time.sleep(5)
+                finally:
+                    if instance is not None:
+                        instance.close()
+                    engine.LightTarget.solid, engine.LightTarget.pixels = original_solid, original_pixels
+            finally:
+                engine.configure(original)
+                errors = []
+                for alias,index,old,new in reversed(attempted):
+                    try:
+                        resize(alias,index,{old,new},old,clear=True)
+                    except Exception as exc:
+                        errors.append(f"{alias}: {exc}")
+                if errors:
+                    raise RuntimeError("Restoration incomplete: "+"; ".join(errors))
+                discover()
+                restoration_ok = True
+                print("Original SDK mappings verified; private runtime unchanged.")
+    finally:
+        if restoration_ok and service_active:
+            subprocess.run(["sudo","systemctl","start",SERVICE],check=True)
+            print("Production service restarted with original configuration.")
+        elif not restoration_ok:
+            print("RESTORATION NOT VERIFIED: service remains stopped. See rollback instructions.",file=sys.stderr)
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runtime",type=Path,default=Path.home()/"Services/meridian-lighting")
+    parser.add_argument("--play",action="store_true",help="After validation, temporarily stop service and play")
+    parser.add_argument("--helper",type=Path,required=True,help="Pinned prepare_rapid_assimilation.py from GitHub")
+    args=parser.parse_args()
+    runtime=args.runtime.resolve()
+    if (runtime/"release-commit.txt").read_text().strip()!=RELEASE:
+        raise ValueError("Production release differs from inspected GitHub release")
+    os.umask(0o077)
+    parent=Path.home()/"Development"
+    parent.mkdir(exist_ok=True)
+    root=Path(tempfile.mkdtemp(prefix="meridian-lighting-expanded-",dir=parent))
+    print(f"Private staging folder: {root}",flush=True)
+    for folder in ("src","config","profiles","sequences"):
+        shutil.copytree(runtime/folder,root/folder)
+    # Use the inspected upstream helper in the isolated staging directory.
+    helper_path=root/"examples/keystone/staging/prepare_rapid_assimilation.py"
+    helper_path.parent.mkdir(parents=True)
+    shutil.copyfile(args.helper,helper_path)
+    sys.path.insert(0,str(root))
+    from src import engine
+    from examples.keystone.staging import prepare_rapid_assimilation as helper
+    changes=prepare(root,engine,helper)
+    if args.play:
+        play(root,engine,changes)
+    else:
+        print("Offline preparation complete; no service or hardware changes.")
+    print(f"Stage retained: {root}")
+
+
+if __name__=="__main__":
+    main()
