@@ -107,6 +107,16 @@ class ExpandedSpectrumTests(unittest.TestCase):
         self.assertEqual(instant["targets"],short["targets"])
         for n in expanded.EXPANDED:
             self.assertEqual(helper.device_timings(instant_effect,n),helper.device_timings(short_effect,n))
+        with contextlib.redirect_stdout(io.StringIO()):
+            takeover_name = expanded.flash_takeover(root,engine,helper,instant_name)
+        takeover = engine.load_sequence(takeover_name)
+        takeover_effect = helper.compile_effect(takeover["effects"][0],9.5)
+        self.assertEqual(takeover_effect.arrivals,instant_effect.arrivals)
+        self.assertEqual(takeover_effect.flash_start,sorted(instant_effect.arrivals)[-3])
+        self.assertAlmostEqual(takeover_effect.end-takeover_effect.flash_start,.5)
+        self.assertEqual(takeover["duration"],9.5)
+        self.assertEqual(len([a for a in takeover_effect.arrivals if a>takeover_effect.flash_start]),2)
+        self.assertEqual(engine.load_sequence(instant_name),instant)
         fan = engine.load_sequence(fan_name)
         before = engine.load_sequence(name)
         self.assertEqual(fan["effects"],before["effects"])
