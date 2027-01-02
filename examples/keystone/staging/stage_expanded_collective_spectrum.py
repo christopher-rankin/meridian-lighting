@@ -399,6 +399,87 @@ def retime(root, engine, helper, seconds, include_rgb_fans=False, organic=False,
     return name
 
 
+def flash_takeover(root, engine, helper, original_name):
+    """Keep the compiled route; let the collective pulse finish two pixels."""
+    from src.effects import color
+    original = engine.read_json(engine.named_path("sequences", original_name))
+    scene = copy.deepcopy(original)
+    original_effect = helper.compile_effect(original["effects"][0], original["duration"])
+    scene["effects"][0]["completion_flash"]["trigger_remaining"] = 2
+    effect = helper.compile_effect(scene["effects"][0], scene["duration"])
+    trigger = effect.flash_start
+    finish = effect.end
+    pending = {location for location, arrival in zip(effect.locations, effect.arrivals)
+               if effect.start + arrival > trigger}
+    if (len(pending) != 2 or effect.arrivals != original_effect.arrivals
+            or effect.locations != original_effect.locations
+            or not math.isclose(finish-trigger, .5, abs_tol=1e-7)
+            or effect.flash.color != original_effect.flash.color):
+        raise ValueError("Early flash changed routing, coverage or palette")
+    if finish > scene["duration"]:
+        raise ValueError("Early flash exceeds authored duration")
+    # Non-Melt group tracks settle by the end of the flash. The Melt isolation
+    # still preserves the original time-zero colors of pending pixels.
+    settled = color(helper.COLLECTIVE_SPECTRUM["settled"])
+    for group, track in scene["tracks"].items():
+        prefix = [f for f in track if f[0] < trigger]
+        at_trigger = engine.keyframe_color(track, trigger)
+        scene["tracks"][group] = prefix + [[trigger, list(at_trigger)], [finish, list(settled)]]
+    # The independently controlled RGB outputs pulse on the same clock, from
+    # their actual color at the trigger, even if their prior decay is unfinished.
+    bars = set()
+    for name in ("motherboard01.rgb", "motherboard02.rgb"):
+        addr = engine.ADDRESSES.resolve(name)
+        bars.update(engine.ADDRESSES.locations[k] for k in addr.keys)
+        target = scene["targets"][name]
+        track = target["track"]
+        decoded = [[t,color(rgb)] for t,rgb in track]
+        at_trigger = engine.keyframe_color(decoded, trigger)
+        prefix = [f for f in track if f[0] < trigger]
+        target["track"] = prefix + [
+            [trigger, list(at_trigger)],
+            [trigger+effect.flash.rise, list(effect.flash.color)],
+            [trigger+effect.flash.rise+effect.flash.hold, list(effect.flash.color)],
+            [finish, list(settled)]]
+    initial = {g:engine.keyframe_color(f,0) for g,f in scene["tracks"].items()}
+    overrides = engine.target_tracks(scene["targets"], scene["duration"])
+    expected = set(effect.active_locations)
+    def frame(t):
+        bg = {g:engine.keyframe_color(f,t) for g,f in scene["tracks"].items()}
+        result = engine.procedural_frames([effect],t,bg,{},initial=initial)
+        patches = engine.address_patches(overrides,t)
+        frames = {g:list(result.get(g,[rgb]*sum(engine.PIXEL_LAYOUTS[g])))
+                  for g,rgb in bg.items()}
+        for group, patch in patches.items():
+            for i, rgb in patch.items():
+                frames[group][i] = rgb
+        return {(g,i):rgb for g,frame in frames.items() for i,rgb in enumerate(frame)}
+    for t in (0, trigger/2, math.nextafter(trigger,-math.inf)):
+        if list(effect.render(t)) != list(original_effect.render(t)):
+            raise ValueError("Early flash altered propagation before its trigger")
+    first = frame(trigger)
+    if any(first[k] != initial[k[0]] for k in pending):
+        raise ValueError("Pending pixels were illuminated before the final pulse")
+    mid = frame(trigger + effect.flash.rise / 2)
+    if any(mid[k] == first[k] for k in pending):
+        raise ValueError("Pending pixels did not join the pulse on its rise")
+    peak = frame(trigger + effect.flash.rise + effect.flash.hold/2)
+    if any(peak[k] != effect.flash.color for k in expected | bars):
+        raise ValueError("Early flash failed to capture all Melt pixels and RGB outputs")
+    if any(rgb != settled for t in (finish,scene["duration"]) for rgb in frame(t).values()):
+        raise ValueError("Early flash did not settle the entire scene")
+    name = original_name + "-flash-takeover"
+    scene["title"] += " — final two pixels captured by flash"
+    scene["final_profile"] = name
+    write(engine.named_path("sequences", name), scene)
+    write(engine.named_path("profiles", name),
+          engine.read_json(engine.named_path("profiles", original_name)))
+    engine.validate()
+    print(f"Flash takeover: {trigger:.3f}s trigger, {finish:.3f}s settled; "
+          f"two pending Melt pixels captured, {scene['duration']:.2f}s nominal scene")
+    return name
+
+
 def play(root, engine, changes, name=NAME, diagnostics=True):
     from openrgb import OpenRGBClient
     from openrgb.utils import RGBColor
@@ -520,6 +601,7 @@ def main():
     parser.add_argument("--propagation-seconds", type=float, default=8.0)
     parser.add_argument("--skip-diagnostics", action="store_true")
     parser.add_argument("--chunked", action="store_true")
+    parser.add_argument("--flash-takeover", action="store_true", help="Start final flash at third-to-last pixel arrival")
     parser.add_argument("--immediate-flash", action="store_true", help="Finish final visible pixel 100ms before flash")
     parser.add_argument("--effects-file", type=Path, help="Verified experimental renderer for private stage only")
     parser.add_argument("--organic", action="store_true", help="Longer, irregular contiguous spread on expanded strips")
@@ -549,6 +631,10 @@ def main():
     from examples.keystone.staging import prepare_rapid_assimilation as helper
     changes=prepare(root,engine,helper)
     name=retime(root,engine,helper,args.propagation_seconds,args.include_rgb_fans,args.organic,args.chunked,args.immediate_flash)
+    if args.flash_takeover:
+        if not (args.chunked and args.organic and args.include_rgb_fans and args.immediate_flash):
+            raise ValueError("Flash takeover requires the latest chunked RGB-fan immediate-flash variant")
+        name=flash_takeover(root,engine,helper,name)
     if args.play:
         play(root,engine,changes,name,not args.skip_diagnostics)
     else:
