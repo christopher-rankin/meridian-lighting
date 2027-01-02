@@ -117,6 +117,19 @@ class ExpandedSpectrumTests(unittest.TestCase):
         self.assertEqual(takeover["duration"],9.5)
         self.assertEqual(len([a for a in takeover_effect.arrivals if a>takeover_effect.flash_start]),2)
         self.assertEqual(engine.load_sequence(instant_name),instant)
+        with contextlib.redirect_stdout(io.StringIO()):
+            dread_name = expanded.collective_dread(root,engine,helper,takeover_name)
+        dread = engine.load_sequence(dread_name)
+        dread_effect = helper.compile_effect(dread["effects"][0],9.5)
+        self.assertEqual(dread_effect.arrivals,takeover_effect.arrivals)
+        self.assertEqual(dread_effect.flash_start,takeover_effect.flash_start)
+        self.assertEqual(dread_effect.end,takeover_effect.end)
+        self.assertEqual(dread_effect.flash.color,takeover_effect.flash.color)
+        self.assertEqual(dread_effect.trail_colors,takeover_effect.trail_colors)
+        self.assertEqual(dread_effect.flash.final_color,(3,4,0))
+        self.assertEqual({rgb for _,_,rgb,_ in dread_effect.render(9.5)},{(3,4,0)})
+        self.assertEqual(engine.load_sequence(takeover_name),takeover)
+        self.assertEqual(set(engine.load_profile(dread["final_profile"]).values()),{(3,4,0)})
         fan = engine.load_sequence(fan_name)
         before = engine.load_sequence(name)
         self.assertEqual(fan["effects"],before["effects"])
@@ -128,6 +141,7 @@ class ExpandedSpectrumTests(unittest.TestCase):
 
     def test_dim_colors_and_brightness_limit(self):
         self.assertEqual(expanded.test_color((4,8,0)),(4,8,0))
+        self.assertEqual(expanded.test_color((3,4,0)),(3,4,0))
         self.assertEqual(expanded.test_color((0,0,0)),(0,0,0))
         self.assertEqual(expanded.test_color((255,255,255)),(38,38,38))
         colors = [(4,8,0),(48,68,12),(105,140,32),(164,200,50),(210,230,92)]
