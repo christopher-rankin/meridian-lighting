@@ -53,6 +53,13 @@ class ExpandedSpectrumTests(unittest.TestCase):
             self.assertFalse(swept & loc)
             swept |= loc
         self.assertEqual(swept,full)
+        with contextlib.redirect_stdout(io.StringIO()):
+            name = expanded.retime(root,engine,helper,10.0)
+        self.assertEqual(engine.load_sequence(name)["duration"],10.5)
+        self.assertEqual(engine.load_sequence(expanded.NAME)["duration"],8.5)
+        self.assertEqual(engine.load_sequence(name)["effects"][0]["duration"],10)
+        self.assertEqual(engine.load_sequence(name)["effects"][0]["completion_flash"],
+                         engine.load_sequence(expanded.NAME)["effects"][0]["completion_flash"])
 
     def test_dim_colors_and_brightness_limit(self):
         self.assertEqual(expanded.test_color((4,8,0)),(4,8,0))
