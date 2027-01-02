@@ -62,6 +62,19 @@ class ExpandedSpectrumTests(unittest.TestCase):
                          engine.load_sequence(expanded.NAME)["effects"][0]["completion_flash"])
         with contextlib.redirect_stdout(io.StringIO()):
             fan_name = expanded.retime(root,engine,helper,10.0,True)
+        with contextlib.redirect_stdout(io.StringIO()):
+            organic_name = expanded.retime(root,engine,helper,14.0,True,True)
+        organic = engine.load_sequence(organic_name)
+        self.assertEqual(organic["duration"],14.5)
+        compiled = helper.compile_effect(organic["effects"][0],14.5)
+        self.assertEqual(compiled.count,276)
+        self.assertFalse(compiled.frame_spacing_limited)
+        for n in expanded.EXPANDED:
+            a = engine.ADDRESSES.resolve(n)
+            arrivals = sorted(compiled.arrivals[compiled.locations.index(engine.ADDRESSES.locations[k])]
+                              for k in a.keys)
+            self.assertGreater(arrivals[-1]-arrivals[0],4)
+            self.assertEqual(len(set(arrivals)),60)
         fan = engine.load_sequence(fan_name)
         before = engine.load_sequence(name)
         self.assertEqual(fan["effects"],before["effects"])
