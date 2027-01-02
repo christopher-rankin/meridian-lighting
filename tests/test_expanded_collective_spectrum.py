@@ -60,6 +60,16 @@ class ExpandedSpectrumTests(unittest.TestCase):
         self.assertEqual(engine.load_sequence(name)["effects"][0]["duration"],10)
         self.assertEqual(engine.load_sequence(name)["effects"][0]["completion_flash"],
                          engine.load_sequence(expanded.NAME)["effects"][0]["completion_flash"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            fan_name = expanded.retime(root,engine,helper,10.0,True)
+        fan = engine.load_sequence(fan_name)
+        before = engine.load_sequence(name)
+        self.assertEqual(fan["effects"],before["effects"])
+        self.assertEqual(fan["duration"],10.5)
+        for rgb in ("motherboard01.rgb","motherboard02.rgb"):
+            self.assertTrue(any(t<10 and c=="#A4C832" for t,c in fan["targets"][rgb]["track"]))
+            self.assertEqual([f for f in fan["targets"][rgb]["track"] if f[0]>10],
+                             [f for f in before["targets"][rgb]["track"] if f[0]>10])
 
     def test_dim_colors_and_brightness_limit(self):
         self.assertEqual(expanded.test_color((4,8,0)),(4,8,0))
