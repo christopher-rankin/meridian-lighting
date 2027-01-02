@@ -36,6 +36,32 @@ class ExpandedSpectrumTests(unittest.TestCase):
                          engine.ADDRESSES.resolve("motherboard.argb.01").keys)
         self.assertIn("Validated 276 unique pixels",output.getvalue())
         self.assertEqual(engine.load_sequence(expanded.NAME)["duration"],8.5)
+        frames = list(expanded.diagnostic_frames(engine.ADDRESSES))
+        self.assertEqual(len(frames),63)
+        def locations(frame):
+            return {(g,i) for g,patch in frame[1].items() for i in patch}
+        first, second, full = map(locations, frames[:3])
+        self.assertEqual(len(first),60)
+        self.assertEqual(len(second),60)
+        self.assertFalse(first & second)
+        self.assertEqual(first | second,full)
+        self.assertEqual(len(full),120)
+        swept = set()
+        for frame in frames[3:]:
+            loc = locations(frame)
+            self.assertEqual(len(loc),2)
+            self.assertFalse(swept & loc)
+            swept |= loc
+        self.assertEqual(swept,full)
+
+    def test_dim_colors_and_brightness_limit(self):
+        self.assertEqual(expanded.test_color((4,8,0)),(4,8,0))
+        self.assertEqual(expanded.test_color((0,0,0)),(0,0,0))
+        self.assertEqual(expanded.test_color((255,255,255)),(38,38,38))
+        colors = [(4,8,0),(48,68,12),(105,140,32),(164,200,50),(210,230,92)]
+        peaks = [max(expanded.test_color(c)) for c in colors]
+        self.assertEqual(peaks, sorted(set(peaks)))
+        self.assertLessEqual(max(peaks),38)
 
 
 if __name__ == "__main__":
