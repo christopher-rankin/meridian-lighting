@@ -75,6 +75,19 @@ class ExpandedSpectrumTests(unittest.TestCase):
                               for k in a.keys)
             self.assertGreater(arrivals[-1]-arrivals[0],4)
             self.assertEqual(len(set(arrivals)),60)
+        with contextlib.redirect_stdout(io.StringIO()):
+            chunk_name = expanded.retime(root,engine,helper,14.0,True,True,True)
+        chunk = engine.load_sequence(chunk_name)
+        compiled = helper.compile_effect(chunk["effects"][0],14.5)
+        self.assertEqual(compiled.count,276)
+        for n in expanded.EXPANDED:
+            a = engine.ADDRESSES.resolve(n)
+            order = sorted(range(60),key=lambda i: compiled.arrivals[
+                           compiled.locations.index(engine.ADDRESSES.locations[a.keys[i]])])
+            groups = [order[i:i+6] for i in range(0,60,6)]
+            self.assertEqual(len({g[0]//6 for g in groups}),10)
+            self.assertTrue(all(len({i//6 for i in g})==1 for g in groups))
+            self.assertNotEqual([g[0]//6 for g in groups],list(range(10)))
         fan = engine.load_sequence(fan_name)
         before = engine.load_sequence(name)
         self.assertEqual(fan["effects"],before["effects"])
