@@ -16,8 +16,58 @@ BASE = "rapid-assimilation-collective-spectrum"
 NAME = BASE + "-expanded"
 RELEASE = "342d891a431c5624559b284193ce2735e8f128ca"
 EXPANDED = ("aura00.argb", "motherboard.argb.01")
-BRIGHTNESS = 0.15
+MAX_TEST_COMPONENT = 38
+SETTLED_FLOOR = 8
 SERVICE = "meridian-lighting.service"
+
+
+def test_color(rgb):
+    """Keep dim colors exact; compress brighter colors without changing hue."""
+    peak = max(rgb)
+    if peak <= SETTLED_FLOOR:
+        return tuple(rgb)
+    ceiling = SETTLED_FLOOR + (peak - SETTLED_FLOOR) * (
+        MAX_TEST_COMPONENT - SETTLED_FLOOR
+    ) / (255 - SETTLED_FLOOR)
+    return tuple(round(v * ceiling / peak) for v in rgb)
+
+
+def diagnostic_frames(addresses):
+    """Use the same logical zone coordinates as the actual Melt renderer."""
+    endpoints = [addresses.resolve(name) for name in EXPANDED]
+    if any(len(endpoint.keys) != 60 for endpoint in endpoints):
+        raise ValueError("Expanded diagnostic requires two 60-pixel targets")
+    colors = ((200, 0, 0), (0, 180, 180))
+    for label, indices, hold in (
+        ("Original pixels 01-30", range(30), 4),
+        ("Extension pixels 31-60", range(30, 60), 4),
+        ("Both complete 60-pixel channels", range(60), 4),
+    ):
+        patches = {}
+        for endpoint, rgb in zip(endpoints, colors):
+            for index in indices:
+                group, offset = addresses.locations[endpoint.keys[index]]
+                patches.setdefault(group, {})[offset] = rgb
+        yield label, patches, hold
+    for index in range(60):
+        patches = {}
+        for endpoint, rgb in zip(endpoints, colors):
+            group, offset = addresses.locations[endpoint.keys[index]]
+            patches.setdefault(group, {})[offset] = rgb
+        yield f"Pixel {index+1:02d} on both channels", patches, .20
+
+
+def run_diagnostics(instance, engine):
+    print("\n=== LOGICAL ADDRESS COVERAGE TEST ===", flush=True)
+    print("Aura 00 is red; motherboard aRGB is cyan.", flush=True)
+    for label, patches, hold in diagnostic_frames(engine.ADDRESSES):
+        print(label, flush=True)
+        for group in ("ambient", "motherboard"):
+            instance.render_group(group, (0, 0, 0), patches.get(group, {}))
+        time.sleep(hold)
+    for group in ("ambient", "motherboard"):
+        instance.render_group(group, (0, 0, 0))
+    print("Coverage test writes completed. Starting 8.5-second assimilation.", flush=True)
 
 
 def write(path, value):
@@ -217,7 +267,7 @@ def play(root, engine, changes):
                 discover()  # checks full expanded SDK mapping, including LED IDs
                 # Preserve the exact authored palette and only scale outgoing RGB.
                 original_solid, original_pixels = engine.LightTarget.solid, engine.LightTarget.pixels
-                scale = lambda rgb: tuple(round(v*BRIGHTNESS) for v in rgb)
+                scale = test_color
                 engine.LightTarget.solid = lambda self,rgb: original_solid(self,scale(rgb))
                 engine.LightTarget.pixels = lambda self,rgbs: original_pixels(self,[scale(c) for c in rgbs])
                 instance = None
@@ -233,9 +283,10 @@ def play(root, engine, changes):
                     if any(d.modes[d.active_mode].name.lower() != "direct"
                            for d in instance.controllers.values()):
                         raise RuntimeError("Controller mode changed after resize")
+                    run_diagnostics(instance, engine)
                     instance.play(NAME)
-                    print("Holding the scaled settled color for 5 seconds.")
-                    time.sleep(5)
+                    print("Holding the original settled green (#040800) for 10 seconds.", flush=True)
+                    time.sleep(10)
                 finally:
                     if instance is not None:
                         instance.close()
