@@ -35,6 +35,28 @@ class EngineTests(unittest.TestCase):
         for name in ("blue-horizon", "dark-horizon"):
             self.assertEqual(engine.load_sequence(name)["duration"], 16.0)
 
+    def test_play_listing_shortcuts(self):
+        outputs = []
+        for args in (["list"], ["play", "ls"], ["play", "--list"]):
+            with self.subTest(args=args), patch.object(engine, "configure"), \
+                    patch.object(engine.sys, "argv", ["meridian-lighting", *args]), \
+                    patch.object(engine, "remote_command") as remote, \
+                    redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(engine.main(), 0)
+                remote.assert_not_called()
+                outputs.append(stdout.getvalue())
+        self.assertEqual(outputs, [outputs[0]] * 3)
+        self.assertIn("blue-horizon", outputs[0])
+        self.assertIn("16.0s", outputs[0])
+        self.assertIn("Blue Horizon", outputs[0])
+        self.assertLess(outputs[0].index("blue-horizon"), outputs[0].index("dark-horizon"))
+
+        with patch.object(engine, "configure"), \
+                patch.object(engine.sys, "argv", ["meridian-lighting", "play", "blue-horizon"]), \
+                patch.object(engine, "remote_command", return_value=0) as remote:
+            self.assertEqual(engine.main(), 0)
+            remote.assert_called_once_with("play", "blue-horizon")
+
     def test_custom_scenes_do_not_contaminate_baseline_validation(self):
         # A user may install example scenes that reference aliases absent from
         # the sanitized baseline map. Runtime validation must still reject them.
