@@ -278,6 +278,7 @@ Help discovers the configured names and uses `less -F -R -X` when stdout is an i
 meridian-lighting --help
 meridian-lighting status
 meridian-lighting list
+meridian-lighting play ls
 meridian-lighting play blue-horizon
 meridian-lighting play dark-horizon
 meridian-lighting profile day
@@ -289,7 +290,7 @@ meridian-lighting validate
 | Command | Operating behavior |
 | --- | --- |
 | `status` | Reports engine-tracked state, including current and scheduled profiles and controller information. It is not independent physical LED readback. |
-| `list` | Lists sequence configuration names, titles and durations. |
+| `list`, `play ls`, `play --list` | Lists sequence configuration names, titles and durations without starting playback or contacting the daemon. The names `ls` and `--list` are reserved for the play listing shortcuts. |
 | `play` | Uses the running daemon to execute a named sequence and establish its final profile. |
 | `profile` | Uses the daemon to fade to a named profile (default fade: 2.5 seconds). |
 | `addresses` | Lists configured primary names, aliases, pixels and enabled states without accessing hardware. |
