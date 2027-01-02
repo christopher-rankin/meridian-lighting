@@ -704,3 +704,27 @@ The project relies on OpenRGB and the OpenRGB Python SDK for hardware communicat
 ## License
 
 This project is licensed under the [GNU General Public License, version 3](LICENSE).
+
+### Keystone Collective Dread release (expanded layout)
+
+The accepted 9.5-second scene uses six-pixel chunks, an early two-pixel
+completion flash and a final color of `#030400`. Generate it from Keystone's
+private, accepted `rapid-assimilation-collective-spectrum` baseline using
+`examples/keystone/staging/promote_collective_dread.py prepare <candidate>`.
+This preserves existing scenes and creates `collective-dread` as a sequence and
+profile. Do not commit private configuration. Use the adjacent
+`deploy_collective_dread.sh` with the exact merged commit SHA on Keystone.
+It backs up production, validates the candidate, requires electrical-load
+confirmation, checks advertised SDK resize bounds, and has separate acceptance,
+rollback and cleanup actions.
+
+The opt-in `resize_on_start` map names full logical ARGB endpoints and their
+original lengths; the configured endpoint lengths are the desired lengths.
+The engine reconciles only these zones at startup, failing closed for unexpected
+inventory, unsupported SDK ranges or non-Direct mode. The
+`max_output_component` setting (8–255, default 255) preserves colors whose
+maximum channel is 8 or less and compresses higher colors using the tested
+hue-preserving curve. Managed resizing requires a maximum of 38 or lower.
+This global limit applies to existing scenes too; electrical capacity is not
+established by SDK limits or by a software cap. Keep the cap until physical
+strip/header/splitter load is independently verified.
