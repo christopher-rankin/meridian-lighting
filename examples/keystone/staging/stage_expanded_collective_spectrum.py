@@ -210,8 +210,8 @@ def retime(root, engine, helper, seconds, include_rgb_fans=False, organic=False,
         return NAME
     if not math.isfinite(seconds) or seconds < 8:
         raise ValueError("Propagation duration must be at least eight seconds")
-    if organic and seconds < 14:
-        raise ValueError("Organic expansion needs at least 14 seconds of propagation")
+    if organic and seconds < 9:
+        raise ValueError("Organic expansion needs at least 9 seconds of propagation")
     original = engine.read_json(engine.named_path("sequences", NAME))
     scene = copy.deepcopy(original)
     effect = scene["effects"][0]
