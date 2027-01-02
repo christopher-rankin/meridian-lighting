@@ -200,10 +200,12 @@ def prepare(root, engine, helper):
     return changes
 
 
-def retime(root, engine, helper, seconds, include_rgb_fans=False, organic=False):
+def retime(root, engine, helper, seconds, include_rgb_fans=False, organic=False, chunked=False):
     """Make a separate slower scene, preserving the pulse and energy palette."""
     import copy
     from src.effects import color
+    if chunked and not organic:
+        raise ValueError("Chunked staging requires organic routing")
     if seconds == 8 and not include_rgb_fans and not organic:
         return NAME
     if not math.isfinite(seconds) or seconds < 8:
@@ -277,6 +279,8 @@ def retime(root, engine, helper, seconds, include_rgb_fans=False, organic=False)
                 item["start_pixel"] = by_id[address.device]
                 item["randomness"] = .95
                 item["closed_loop"] = False
+                if chunked:
+                    item["chunk_size"] = 6
             elif len(address.keys) > 1:
                 item["randomness"] = max(.65, item.get("randomness", effect.get("randomness", 0)))
     try:
@@ -301,6 +305,20 @@ def retime(root, engine, helper, seconds, include_rgb_fans=False, organic=False)
             print(f"{n}: {times[-1]-times[0]:.2f}s propagation, "
                   f"individual intervals {min(intervals):.3f}–{max(intervals):.3f}s")
         name += "-organic"
+        if chunked:
+            for n in EXPANDED:
+                a = engine.ADDRESSES.resolve(n)
+                pairs = [(compiled.arrivals[compiled.locations.index(engine.ADDRESSES.locations[k])],i)
+                         for i,k in enumerate(a.keys)]
+                order = [i for _,i in sorted(pairs)]
+                chunks = [order[i:i+6] for i in range(0,60,6)]
+                observed = [chunk[0]//6 for chunk in chunks]
+                if (any(len({i//6 for i in chunk}) != 1 for chunk in chunks)
+                        or len(set(observed)) != 10 or observed == sorted(observed)
+                        or observed == sorted(observed, reverse=True)):
+                    raise ValueError(f"Chunked propagation did not produce ten distinct local takeovers on {n}")
+                print(f"{n} chunk order: {[i+1 for i in observed]}")
+            name += "-chunked"
     if include_rgb_fans:
         name += "-rgb-fans"
     scene["title"] += f" — {seconds:g}s propagation"
@@ -481,6 +499,8 @@ def main():
     parser.add_argument("--helper",type=Path,required=True,help="Pinned prepare_rapid_assimilation.py from GitHub")
     parser.add_argument("--propagation-seconds", type=float, default=8.0)
     parser.add_argument("--skip-diagnostics", action="store_true")
+    parser.add_argument("--chunked", action="store_true")
+    parser.add_argument("--effects-file", type=Path, help="Verified experimental renderer for private stage only")
     parser.add_argument("--organic", action="store_true", help="Longer, irregular contiguous spread on expanded strips")
     parser.add_argument("--include-rgb-fans", action="store_true",
                         help="Bring both conventional motherboard RGB outputs into the takeover")
@@ -495,6 +515,10 @@ def main():
     print(f"Private staging folder: {root}",flush=True)
     for folder in ("src","config","profiles","sequences"):
         shutil.copytree(runtime/folder,root/folder)
+    if args.chunked and args.effects_file is None:
+        raise ValueError("Chunked staging requires the updated effects file")
+    if args.effects_file is not None:
+        shutil.copyfile(args.effects_file, root/"src/effects.py")
     # Use the inspected upstream helper in the isolated staging directory.
     helper_path=root/"examples/keystone/staging/prepare_rapid_assimilation.py"
     helper_path.parent.mkdir(parents=True)
@@ -503,7 +527,7 @@ def main():
     from src import engine
     from examples.keystone.staging import prepare_rapid_assimilation as helper
     changes=prepare(root,engine,helper)
-    name=retime(root,engine,helper,args.propagation_seconds,args.include_rgb_fans,args.organic)
+    name=retime(root,engine,helper,args.propagation_seconds,args.include_rgb_fans,args.organic,args.chunked)
     if args.play:
         play(root,engine,changes,name,not args.skip_diagnostics)
     else:
